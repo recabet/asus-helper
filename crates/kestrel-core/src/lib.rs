@@ -7,6 +7,7 @@
 //! without touching the real machine.
 
 pub mod attrs;
+pub mod aura;
 pub mod config;
 pub mod error;
 pub mod fake;

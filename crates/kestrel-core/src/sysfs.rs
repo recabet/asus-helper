@@ -124,6 +124,11 @@ impl SysFs {
             .map_err(|e| Error::io(path, e))
     }
 
+    /// Read a binary file (for example a HID report descriptor) verbatim.
+    pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        fs::read(self.resolve(path)).map_err(|e| Error::io(path, e))
+    }
+
     /// Like [`SysFs::read`] but swallowing every error.
     pub fn read_opt(&self, path: &str) -> Option<String> {
         self.read(path).ok()

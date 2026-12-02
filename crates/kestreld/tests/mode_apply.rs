@@ -1,5 +1,5 @@
 //! Mode application: write ordering, redundancy elimination and recovery
-//! from firmware resets.
+//! when something else changes the profile.
 
 mod common;
 
@@ -114,44 +114,62 @@ fn changing_one_limit_writes_only_that_limit() {
 }
 
 #[test]
-fn profile_change_reapplies_overrides_even_if_kernel_values_look_current() {
+fn leaving_a_mode_takes_its_limits_back_before_the_profile_changes() {
     let mut rig = turbo_rig();
     rig.clear();
     rig.set_mode("Silent");
-    // Silent has no overrides: only the profile is written.
-    assert_eq!(rig.short_writes(), vec![w("platform_profile", "quiet")]);
-    // The kernel still caches the old limit...
-    assert_eq!(rig.get(&attr("ppt_pl1_spl")), "70");
+    // Silent has no overrides. The firmware would keep Turbo's limits, so
+    // they are written back to their defaults first, while Turbo's fan
+    // curve still makes the kernel accept CPU limits; then the profile.
+    assert_eq!(
+        rig.short_writes(),
+        vec![
+            w("ppt_pl1_spl", "85"),
+            w("ppt_pl2_sppt", "110"),
+            w("nv_tgp", "90"),
+            w("platform_profile", "quiet"),
+        ]
+    );
+    assert_eq!(rig.get(&attr("ppt_pl1_spl")), "85");
+    assert_eq!(rig.get(&format!("{CURVES}/pwm1_enable")), "2");
 
     rig.clear();
     rig.set_mode("Turbo");
-    // ...but the firmware forgot it, so everything is written again.
+    // Everything Turbo wants is written again.
     let mut expected = vec![w("platform_profile", "performance")];
     expected.extend(turbo_overrides());
     assert_eq!(rig.short_writes(), expected);
 }
 
 #[test]
-fn dropping_an_override_resets_the_firmware_with_a_profile_rewrite() {
+fn dropping_one_limit_writes_its_default_and_nothing_else() {
     let mut rig = turbo_rig();
     rig.clear();
     rig.ok(Request::ResetLimits {
         mode: None,
         names: vec!["nv_tgp".into()],
     });
-    let mut expected = vec![w("platform_profile", "performance")];
-    expected.extend(curve_writes(1, GOOD_CURVE));
-    expected.extend([w("ppt_pl1_spl", "70"), w("ppt_pl2_sppt", "100")]);
-    assert_eq!(rig.short_writes(), expected);
+    // No profile rewrite: the curve and the other limits stay as they are.
+    assert_eq!(rig.short_writes(), vec![w("nv_tgp", "90")]);
     assert!(!rig.daemon.config().active().limits.contains_key("nv_tgp"));
+    assert_eq!(rig.get(&attr("ppt_pl1_spl")), "70");
+    assert_eq!(rig.get(&format!("{CURVES}/pwm1_enable")), "1");
 
-    // Resetting something that was never set changes nothing on the hardware.
+    // Resetting a limit that already is at its default writes nothing.
     rig.clear();
     let r = rig.ok(Request::ResetLimits {
         mode: None,
         names: vec!["nv_temp_target".into()],
     });
-    assert_eq!(r.warnings.len(), 1);
+    assert!(r.warnings.is_empty(), "{r:?}");
+    assert!(rig.writes().is_empty());
+
+    // Something that is not a power limit is pointed out.
+    let r = rig.ok(Request::ResetLimits {
+        mode: None,
+        names: vec!["ppt_does_not_exist".into()],
+    });
+    assert_eq!(r.warnings.len(), 1, "{r:?}");
     assert!(rig.writes().is_empty());
 }
 
@@ -233,13 +251,28 @@ fn external_profile_changes_are_followed() {
     let outside = rig.machine.fs();
     outside.write(PROFILE, "quiet").unwrap();
     rig.ticks(1);
-    assert!(
-        rig.writes().is_empty(),
-        "following must not fight the external change: {:?}",
-        rig.short_writes()
-    );
     assert_eq!(rig.daemon.status(false).mode.active, "Silent");
     assert!(rig.daemon.take_changed());
+    // Silent has no limits, but Turbo's are still in force. The profile
+    // write switched the fan curves off, so the defaults for the new profile
+    // are activated to make the kernel accept the CPU limits; afterwards the
+    // fans go back to the firmware. The profile itself is not changed.
+    let mut expected = default_curve_activation(QUIET_CPU_DEFAULT, QUIET_GPU_DEFAULT);
+    expected.extend([
+        w("ppt_pl1_spl", "85"),
+        w("ppt_pl2_sppt", "110"),
+        w("nv_tgp", "90"),
+        w("platform_profile", "quiet"),
+    ]);
+    assert_eq!(rig.short_writes(), expected);
+    assert_eq!(rig.get(PROFILE), "quiet");
+    assert_eq!(rig.get(&format!("{CURVES}/pwm1_enable")), "2");
+    assert_eq!(rig.get(&format!("{CURVES}/pwm2_enable")), "2");
+
+    // Settled: nothing more happens.
+    rig.clear();
+    rig.ticks(3);
+    assert!(rig.writes().is_empty(), "{:?}", rig.short_writes());
 
     outside.write(PROFILE, "performance").unwrap();
     rig.ticks(1);
@@ -333,7 +366,11 @@ fn power_source_change_switches_mode_and_respects_battery_ranges() {
     rig.ticks(1);
     assert!(rig.writes().is_empty());
     rig.ticks(1);
-    assert_eq!(rig.short_writes(), vec![w("platform_profile", "performance")]);
+    // Silent's CPU limit is taken back on the way out.
+    assert_eq!(
+        rig.short_writes(),
+        vec![w("ppt_pl1_spl", "85"), w("platform_profile", "performance")]
+    );
 }
 
 #[test]
@@ -342,8 +379,9 @@ fn power_source_change_reapplies_overrides_of_an_unchanged_mode() {
     rig.clear();
     rig.machine.set_ac(false);
     rig.ticks(2);
-    // Same mode, but the firmware dropped its limits: profile rewrite,
-    // curve, then the limits that are adjustable on battery.
+    // Same mode, but the kernel now uses its battery tables and the
+    // firmware may have dropped the limits: profile rewrite, curve, then the
+    // limits that are adjustable on battery.
     let mut expected = vec![w("platform_profile", "performance")];
     expected.extend(curve_writes(1, GOOD_CURVE));
     expected.extend([w("ppt_pl1_spl", "70"), w("ppt_pl2_sppt", "100")]);
@@ -367,15 +405,22 @@ fn resume_reapplies_everything() {
     });
     rig.clear();
 
+    rig.machine.clear_aura_log();
+
     let report = rig.daemon.on_resume();
     assert!(report.is_ok(), "{report:?}");
     let mut expected = vec![
         w("charge_control_end_threshold", "80"),
-        w("kbd_rgb_mode", "0 0 255 0 0 1"),
         w("platform_profile", "performance"),
     ];
     expected.extend(turbo_overrides());
     assert_eq!(rig.short_writes(), expected);
+    // The keyboard controller lost power too: it is greeted again and gets
+    // its effect back.
+    let reports = rig.machine.aura_reports();
+    assert_eq!(reports.len(), 6);
+    assert_eq!(&reports[0][..2], &[0x5d, 0xb9]);
+    assert_eq!(&reports[3][..8], &[0x5d, 0xb3, 0x00, 0x00, 0xff, 0x00, 0x00, 0xeb]);
 }
 
 #[test]

@@ -22,7 +22,8 @@ use kestrel_core::ipc::{
     BatteryStatus, DgpuStatus, FanStatus, GpuStatus, KeyboardStatus, LimitInfo, ModeStatus,
     Request, Response, Sensors, Status, ToggleInfo,
 };
-use kestrel_core::keyboard::Keyboard;
+use kestrel_core::aura::Transport;
+use kestrel_core::keyboard::{KbdRgb, Keyboard, RgbWrite};
 use kestrel_core::power::{validate_charge_limit, PowerSupplies};
 use kestrel_core::profile::{PlatformProfile, Profile};
 use kestrel_core::ratelimit::{Debounced, RateLimiter};
@@ -37,6 +38,10 @@ const PROFILE_MIN_INTERVAL: Duration = Duration::from_millis(250);
 const KBD_MIN_INTERVAL: Duration = Duration::from_millis(40);
 /// AC state must be seen this many ticks in a row before it is acted on.
 const AC_DEBOUNCE_SAMPLES: u32 = 2;
+/// File in the state directory recording the power limits Kestrel has
+/// written since the machine booted: one `name=value` per line, or just
+/// `name` for a limit that still has to be reset.
+const WRITTEN_LIMITS_FILE: &str = "limits_written";
 
 /// How the daemon is wired to its environment.
 #[derive(Debug, Clone)]
@@ -100,9 +105,10 @@ struct Hardware {
     keyboard: Option<Keyboard>,
 }
 
-/// What the daemon knows it has written since the firmware last reset its
-/// state. The kernel only caches power limits, so this (not a read-back) is
-/// what decides whether a write is redundant.
+/// What the daemon has written and believes to be in force. Every thermal
+/// policy write switches custom fan curves off, and the firmware may drop
+/// power limits on resume or when the power source changes, so this record
+/// is cleared on those events and decides whether a write is redundant.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Applied {
     profile: Option<Profile>,
@@ -120,11 +126,11 @@ impl Applied {
         self.default_curves = false;
     }
 
-    /// Overrides that are in effect but no longer wanted. Only a profile
-    /// write (firmware reset) removes them.
-    fn has_stale_overrides(&self, desired: &Applied) -> bool {
-        self.limits.keys().any(|k| !desired.limits.contains_key(k))
-            || self.curves.keys().any(|f| !desired.curves.contains_key(f))
+    /// Fan curves that are active but no longer wanted. A profile write
+    /// hands the fans back to the firmware. (Power limits are not reset by
+    /// it; see `Daemon::restore_default_limits`.)
+    fn has_stale_curves(&self, desired: &Applied) -> bool {
+        self.curves.keys().any(|f| !desired.curves.contains_key(f))
             || (self.default_curves && !desired.default_curves)
     }
 }
@@ -150,6 +156,18 @@ pub struct Daemon {
     applied: Applied,
     ac: Debounced<bool>,
     full_charge: bool,
+    /// Power limits Kestrel has changed since boot, with the value it wrote
+    /// last (`None`: a reset was asked for that could not be carried out
+    /// yet). The firmware keeps a limit until it is overwritten, so these
+    /// are the ones to put back to their defaults when a mode no longer
+    /// sets them. Kept in the state directory so that a restarted daemon
+    /// still knows.
+    written_limits: BTreeMap<String, Option<i64>>,
+    /// The USB lighting controller has been greeted since it powered up.
+    aura_ready: bool,
+    /// Report type the lighting controller accepted after it refused the
+    /// configured one.
+    aura_fallback: Option<Transport>,
     /// Learned at runtime from the kernel's refusal.
     detected_needs_fan_curve: Option<bool>,
     /// Firmware default curves per profile, read once (reading disturbs the
@@ -226,6 +244,17 @@ impl Daemon {
             keyboard = hw.keyboard.is_some(),
             "hardware discovered"
         );
+        match hw.keyboard.as_ref().map(|k| (&k.aura, k.has_rgb)) {
+            Some((Some(aura), _)) => info!(
+                device = %aura.describe(),
+                name = aura.name.as_deref().unwrap_or("?"),
+                feature_report = aura.sizes.feature + 1,
+                output_report = aura.sizes.output + 1,
+                "keyboard lighting: USB controller"
+            ),
+            Some((None, true)) => info!("keyboard lighting: asus-wmi kbd_rgb_mode"),
+            _ => {}
+        }
 
         let mut ac = Debounced::new(AC_DEBOUNCE_SAMPLES);
         if let Some(online) = hw.power.ac_online(&fs) {
@@ -245,6 +274,9 @@ impl Daemon {
             applied: Applied::default(),
             ac,
             full_charge: false,
+            written_limits: BTreeMap::new(),
+            aura_ready: false,
+            aura_fallback: None,
             detected_needs_fan_curve: None,
             default_curves: HashMap::new(),
             gpu: GpuState::default(),
@@ -257,6 +289,7 @@ impl Daemon {
             external: None,
         };
         daemon.gpu.boot_mux = daemon.load_boot_mux();
+        daemon.written_limits = daemon.load_written_limits();
         daemon
     }
 
@@ -338,6 +371,8 @@ impl Daemon {
             }
         }
         self.apply_battery(true, &mut report);
+        // The keyboard controller was powered down as well.
+        self.aura_ready = false;
         self.apply_keyboard(&mut report);
         self.applied.clear_overrides();
         report.merge(self.apply_mode(true));
@@ -396,8 +431,9 @@ impl Daemon {
             self.apply_battery(false, &mut report);
         }
         self.select_auto_mode(online, &mut report);
-        // The firmware drops custom limits when the power source changes and
-        // the kernel swaps its AC/DC limit tables, so start over.
+        // The kernel swaps its AC/DC limit tables (ranges and remembered
+        // values) and the firmware may drop custom limits, so write the
+        // mode's overrides again for the new power source.
         let has_overrides = self.config.active().has_overrides();
         if has_overrides {
             self.applied.clear_overrides();
@@ -425,8 +461,8 @@ impl Daemon {
     }
 
     /// Something else (the kernel's hotkey handling, another tool) changed
-    /// the profile. The firmware reset its state, so adopt the profile and
-    /// re-apply the matching mode's overrides.
+    /// the profile, which switched the custom fan curves off. Adopt the
+    /// profile and apply the matching mode's overrides.
     fn check_external_profile(&mut self) {
         if !self.config.settings.follow_external_profile {
             return;
@@ -540,21 +576,27 @@ impl Daemon {
         desired
     }
 
-    /// Apply the active mode: profile first, then (after the firmware has
+    /// Apply the active mode: limits the mode no longer sets go back to
+    /// their defaults, then the profile, then (after the firmware has
     /// settled) fan curves, then power limits.
     ///
     /// Writes are skipped when the hardware is already in the wanted state.
     /// `rewrite_profile` forces the profile write even if it is unchanged,
-    /// which resets the firmware to that profile's defaults.
+    /// which hands the fans back to the firmware.
     pub fn apply_mode(&mut self, rewrite_profile: bool) -> Report {
         let mut report = Report::default();
         let mode = self.config.active().clone();
         let desired = self.desired_state(&mode, &mut report);
 
+        // First take back limits this mode does not set. This happens before
+        // the profile is touched, while the previous state's fan curves are
+        // still active (some models only accept CPU limits then).
+        self.restore_default_limits(&desired, &mut report);
+
         let mut wrote_profile = false;
         if let Some(pp) = self.hw.profile.clone() {
             let current = pp.get(&self.fs).ok().flatten();
-            let stale = self.applied.has_stale_overrides(&desired);
+            let stale = self.applied.has_stale_curves(&desired);
             if current != Some(mode.base) || rewrite_profile || stale {
                 self.limiter.wait("profile", PROFILE_MIN_INTERVAL);
                 if let Err(e) = pp.set(&self.fs, mode.base) {
@@ -565,7 +607,8 @@ impl Daemon {
                     return report;
                 }
                 wrote_profile = true;
-                // The firmware is back at this profile's defaults.
+                // The fans are back under firmware control. Limits are
+                // written again below in case the firmware dropped them.
                 self.applied = Applied {
                     profile: Some(mode.base),
                     ..Applied::default()
@@ -599,8 +642,8 @@ impl Daemon {
         }
 
         // Fans that should be on firmware control but still run a custom
-        // curve. Handing one back re-sends the thermal policy, which resets
-        // every override, so this happens before anything is applied.
+        // curve. Handing one back re-sends the thermal policy, which switches
+        // every custom curve off, so this happens before anything is applied.
         if !desired.default_curves {
             for fan in &fans {
                 if desired.curves.contains_key(fan) || !self.hw.fans.curve_enabled(&self.fs, *fan) {
@@ -719,8 +762,8 @@ impl Daemon {
                 if self.applied.limits.get(*name) == Some(&value) {
                     continue;
                 }
-                // Always write: the kernel's cached value says nothing about
-                // what the firmware holds after a reset.
+                // Always write: after a resume or a power source change the
+                // value the kernel remembers may no longer be in force.
                 match self.hw.attrs.write(&self.fs, name, value, true) {
                     Ok(written) => {
                         if let Written::Mismatch { read_back } = written {
@@ -730,18 +773,11 @@ impl Daemon {
                         }
                         debug!(%name, value, "power limit applied");
                         self.applied.limits.insert((*name).clone(), value);
+                        self.record_limit_write(name, value);
                     }
-                    Err(e)
-                        if e.errno() == Some(EBUSY)
-                            && is_ppt(name)
-                            && !fallback_tried
-                            && self.config.settings.ppt_needs_fan_curve != Some(false)
-                            && !self.any_curve_enabled()
-                            && !self.curve_fans().is_empty() =>
-                    {
+                    Err(e) if !fallback_tried && self.wants_curve_fallback(name, &e) => {
                         fallback_tried = true;
-                        info!("the kernel only accepts CPU power limits with an active fan curve on this model");
-                        self.detected_needs_fan_curve = Some(true);
+                        self.note_fan_curve_requirement();
                         if self.activate_default_curves(report) {
                             continue 'restart;
                         }
@@ -758,6 +794,148 @@ impl Daemon {
                 }
             }
             break;
+        }
+    }
+
+    /// A CPU limit was refused because no custom fan curve is active, and
+    /// activating the firmware's default curves can fix that.
+    fn wants_curve_fallback(&self, name: &str, error: &Error) -> bool {
+        error.errno() == Some(EBUSY)
+            && is_ppt(name)
+            && self.config.settings.ppt_needs_fan_curve != Some(false)
+            && !self.any_curve_enabled()
+            && !self.curve_fans().is_empty()
+    }
+
+    fn note_fan_curve_requirement(&mut self) {
+        if self.detected_needs_fan_curve != Some(true) {
+            info!("the kernel only accepts CPU power limits with an active fan curve on this model");
+            self.detected_needs_fan_curve = Some(true);
+        }
+    }
+
+    /// Put limits Kestrel changed earlier, and which the wanted state does
+    /// not set, back to the default the kernel reports for them.
+    ///
+    /// The firmware keeps a power limit until another value is written: a
+    /// profile change does not reset it. Taking a limit out of a mode, or
+    /// switching to a mode without it, would therefore leave the old value
+    /// in force. Attributes without a usable default, or which cannot be
+    /// changed in the current power state, are left alone (and tried again
+    /// the next time a mode is applied).
+    ///
+    /// A write is only skipped when both the kernel and Kestrel's own record
+    /// say the default is in force. The kernel remembers one value per power
+    /// source while the firmware holds a single one, so after the charger was
+    /// plugged in or pulled its `current_value` can show the default although
+    /// a limit written on the other power source is still active.
+    fn restore_default_limits(&mut self, desired: &Applied, report: &mut Report) {
+        let mut names: Vec<String> = self
+            .written_limits
+            .keys()
+            .filter(|n| !desired.limits.contains_key(*n))
+            .filter(|n| self.hw.attrs.get(n).is_some_and(|a| a.is_power_limit()))
+            .cloned()
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        // CPU limits first, as in `apply_limits`.
+        names.sort_by_key(|n| !is_ppt(n));
+
+        let mut restored: Vec<String> = Vec::new();
+        let mut fallback_tried = false;
+        'restart: loop {
+            for name in &names {
+                let Some(default) = self.hw.attrs.restorable_default(&self.fs, name) else {
+                    debug!(%name, "no default that can be written right now; left alone");
+                    continue;
+                };
+                let last_written = self.written_limits.get(name).copied().flatten();
+                let reported = self.hw.attrs.read_opt(&self.fs, name);
+                if reported == Some(default) && last_written.is_none_or(|v| v == default) {
+                    self.applied.limits.remove(name);
+                    if last_written.is_none() && self.written_limits.remove(name).is_some() {
+                        // Never written by Kestrel and at its default:
+                        // nothing left to remember.
+                        self.save_written_limits();
+                    }
+                    continue;
+                }
+                match self.hw.attrs.write(&self.fs, name, default, true) {
+                    Ok(written) => {
+                        if let Written::Mismatch { read_back } = written {
+                            report.warnings.push(format!(
+                                "{name}: wrote the default {default} but the kernel reports {read_back}"
+                            ));
+                        }
+                        self.applied.limits.remove(name);
+                        self.record_limit_write(name, default);
+                        restored.push(format!("{name}={default}"));
+                    }
+                    Err(e) if !fallback_tried && self.wants_curve_fallback(name, &e) => {
+                        fallback_tried = true;
+                        self.note_fan_curve_requirement();
+                        if self.activate_default_curves(report) {
+                            continue 'restart;
+                        }
+                        report.errors.push(format!(
+                            "{name}: could not be returned to its default: this model only \
+                             accepts CPU power limits while a custom fan curve is active"
+                        ));
+                        break 'restart;
+                    }
+                    Err(e) => report
+                        .errors
+                        .push(format!("{name}: could not be returned to its default: {e}")),
+                }
+            }
+            break;
+        }
+        if !restored.is_empty() {
+            info!(limits = %restored.join(" "), "power limits returned to their defaults");
+        }
+    }
+
+    fn written_limits_path(&self) -> PathBuf {
+        self.opts.state_dir.join(WRITTEN_LIMITS_FILE)
+    }
+
+    fn load_written_limits(&self) -> BTreeMap<String, Option<i64>> {
+        let Ok(text) = std::fs::read_to_string(self.written_limits_path()) else {
+            return BTreeMap::new();
+        };
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| match line.split_once('=') {
+                Some((name, value)) => (name.trim().to_string(), value.trim().parse().ok()),
+                None => (line.to_string(), None),
+            })
+            .collect()
+    }
+
+    fn save_written_limits(&self) {
+        let text: String = self
+            .written_limits
+            .iter()
+            .map(|(name, value)| match value {
+                Some(value) => format!("{name}={value}\n"),
+                None => format!("{name}\n"),
+            })
+            .collect();
+        let saved = std::fs::create_dir_all(&self.opts.state_dir)
+            .and_then(|()| std::fs::write(self.written_limits_path(), text));
+        if let Err(e) = saved {
+            // Not fatal: only a restarted daemon would miss the information.
+            debug!("could not record the changed power limits: {e}");
+        }
+    }
+
+    /// Note the value a limit was just set to.
+    fn record_limit_write(&mut self, name: &str, value: i64) {
+        if self.written_limits.insert(name.to_string(), Some(value)) != Some(Some(value)) {
+            self.save_written_limits();
         }
     }
 
@@ -841,28 +1019,69 @@ impl Daemon {
         Ok((Some(format!("Limits updated for {target}")), report))
     }
 
+    /// Remove custom limits from a mode. For the active mode the hardware is
+    /// reset as well: each limit is written back to the default the kernel
+    /// reports, whether or not Kestrel was the one that changed it.
     fn reset_limits(&mut self, mode: &Option<String>, names: &[String]) -> Outcome {
         let target = self.target_mode(mode)?;
         let mut report = Report::default();
+        let available: Vec<String> = self
+            .hw
+            .attrs
+            .iter()
+            .filter(|a| a.is_power_limit())
+            .map(|a| a.name.clone())
+            .collect();
+        let mut selected: Vec<String> = Vec::new();
         if let Some(m) = self.config.mode_mut(&target) {
             if names.is_empty() {
                 m.limits.clear();
+                selected = available.clone();
             } else {
                 for name in names {
-                    if m.limits.remove(name).is_none() {
+                    let had_custom = m.limits.remove(name).is_some();
+                    if available.contains(name) {
+                        selected.push(name.clone());
+                    } else if !had_custom {
                         report
                             .warnings
-                            .push(format!("{name} had no custom value in {target}"));
+                            .push(format!("{name} is not a power limit of this machine"));
                     }
                 }
             }
         }
         self.save_config(&mut report);
-        self.reapply_if_active(&target, &mut report);
-        Ok((
-            Some(format!("Limits for {target} returned to firmware defaults")),
-            report,
-        ))
+
+        if self.config.active().name == target {
+            // Limits Kestrel has not written are covered as well: the
+            // reset was asked for explicitly.
+            let before = self.written_limits.len();
+            for name in &selected {
+                self.written_limits.entry(name.clone()).or_insert(None);
+            }
+            if self.written_limits.len() != before {
+                self.save_written_limits();
+            }
+            report.merge(self.apply_mode(false));
+            for name in &selected {
+                match self.hw.attrs.kind_now(&self.fs, name) {
+                    Ok(AttrKind::Integer { min, max, .. }) if min >= max => {
+                        report.warnings.push(format!(
+                            "{name} cannot be changed in the current power state; \
+                             it is reset as soon as it can be"
+                        ));
+                    }
+                    _ if self.hw.attrs.restorable_default(&self.fs, name).is_none() => {
+                        report.warnings.push(format!(
+                            "{name}: the kernel reports no usable default; \
+                             it keeps its current value until the next reboot"
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok((Some(format!("Limits for {target} reset to their defaults")), report))
     }
 
     fn set_fan_curve(
@@ -1318,11 +1537,56 @@ impl Daemon {
         }
     }
 
+    /// Send an effect to the keyboard through whichever backend it uses.
+    fn set_kbd_rgb(&mut self, kbd: &Keyboard, rgb: &KbdRgb, save: bool) -> Result<()> {
+        let preferred = self
+            .aura_fallback
+            .unwrap_or(self.config.keyboard.aura_transport);
+        let how = RgbWrite {
+            save,
+            transport: preferred,
+            handshake: !self.aura_ready,
+        };
+        let mut result = kbd.set_rgb(&self.fs, rgb, how);
+        let Some(aura) = &kbd.aura else {
+            return result;
+        };
+        if let Err(first) = &result {
+            // The controller may only take the other report type. A device
+            // that is gone fails this attempt in the same way.
+            let used = aura.transport(preferred);
+            let other = used.other();
+            if matches!(first, Error::Io { .. }) && aura.report_len(other).is_some() {
+                let again = RgbWrite {
+                    save,
+                    transport: other,
+                    handshake: true,
+                };
+                if kbd.set_rgb(&self.fs, rgb, again).is_ok() {
+                    warn!(
+                        "the keyboard lighting controller refused {} reports ({first}); \
+                         {} reports work and are used from now on",
+                        used.label(),
+                        other.label()
+                    );
+                    self.aura_fallback = Some(other);
+                    result = Ok(());
+                }
+            }
+        }
+        // After a failure the controller's state is unknown: greet it again
+        // before the next effect.
+        self.aura_ready = result.is_ok();
+        result
+    }
+
     fn apply_keyboard(&mut self, report: &mut Report) {
-        let Some(kbd) = &self.hw.keyboard else { return };
-        if let Some(rgb) = &self.config.keyboard.rgb {
-            if kbd.has_rgb {
-                if let Err(e) = kbd.set_rgb(&self.fs, rgb, false) {
+        let Some(kbd) = self.hw.keyboard.clone() else {
+            return;
+        };
+        if let Some(rgb) = self.config.keyboard.rgb {
+            if kbd.rgb_backend().is_some() {
+                if let Err(e) = self.set_kbd_rgb(&kbd, &rgb, false) {
                     report.warnings.push(format!("keyboard lighting: {e}"));
                 }
             }
@@ -1471,7 +1735,7 @@ impl Daemon {
             }),
             Request::SetKbdRgb { rgb, save } => self.keyboard().cloned().and_then(|kbd| {
                 self.limiter.wait("kbd", KBD_MIN_INTERVAL);
-                kbd.set_rgb(&self.fs, rgb, *save)?;
+                self.set_kbd_rgb(&kbd, rgb, *save)?;
                 let mut report = Report::default();
                 if self.config.keyboard.rgb != Some(*rgb) {
                     self.config.keyboard.rgb = Some(*rgb);
@@ -1670,7 +1934,9 @@ impl Daemon {
         let keyboard = self.hw.keyboard.as_ref().map(|k| KeyboardStatus {
             brightness: k.brightness(fs),
             max_brightness: k.max_brightness,
-            rgb_supported: k.has_rgb,
+            rgb_supported: k.rgb_backend().is_some(),
+            rgb_backend: k.rgb_backend(),
+            rgb_device: k.aura.as_ref().map(|a| a.describe()),
             rgb_state_supported: k.has_rgb_state,
             rgb: self.config.keyboard.rgb,
             rgb_state: self.config.keyboard.rgb_state,

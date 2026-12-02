@@ -176,7 +176,7 @@ enum LimitsCmd {
         #[command(flatten)]
         target: ModeArg,
     },
-    /// Return limits to firmware defaults (all of them if none are named)
+    /// Remove custom limits and write the defaults back (all limits if none are named)
     Reset {
         /// pl1, pl2, pl3, tgp, boost, temp or attribute names
         names: Vec<String>,
@@ -254,7 +254,8 @@ enum KbdCmd {
         /// slow, normal or fast
         #[arg(long)]
         speed: Option<RgbSpeed>,
-        /// Also store the effect in the keyboard firmware
+        /// Also store the effect in firmware (WMI keyboards only; a USB
+        /// lighting controller is always sent its set and apply reports)
         #[arg(long)]
         save: bool,
     },

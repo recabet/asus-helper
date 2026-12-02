@@ -19,7 +19,7 @@ use crate::config::{AutoMode, ModeConfig};
 use crate::error::{Error, ErrorKind};
 use crate::fan::{Fan, FanCurve};
 use crate::gpu::{GpuMode, Holder};
-use crate::keyboard::{KbdRgb, KbdRgbState};
+use crate::keyboard::{KbdRgb, KbdRgbState, RgbBackend};
 use crate::profile::Profile;
 
 pub const DEFAULT_SOCKET: &str = "/run/kestrel/kestrel.sock";
@@ -258,11 +258,11 @@ pub struct LimitInfo {
     pub max: i64,
     pub step: i64,
     pub default: Option<i64>,
-    /// Value the kernel last accepted. This is the kernel's own cache: it
-    /// is not updated when the firmware falls back to its defaults.
+    /// Value the kernel reports as being in force: the last one it
+    /// accepted, which the firmware keeps until it is changed again.
     pub current: Option<i64>,
-    /// Value Kestrel has put in force since the firmware last reset its
-    /// limits; `None` means the firmware default applies.
+    /// Value Kestrel has written for the active mode and not taken back;
+    /// `None` when the active mode does not set this limit.
     #[serde(default)]
     pub applied: Option<i64>,
     /// False when the range collapses in the current power state.
@@ -345,6 +345,12 @@ pub struct KeyboardStatus {
     pub brightness: Option<u8>,
     pub max_brightness: u8,
     pub rgb_supported: bool,
+    /// How colour and effect reach the keyboard.
+    #[serde(default)]
+    pub rgb_backend: Option<RgbBackend>,
+    /// The USB lighting controller in use (`0b05:19b6 on hidraw0`).
+    #[serde(default)]
+    pub rgb_device: Option<String>,
     pub rgb_state_supported: bool,
     /// Last effect set through Kestrel (the hardware cannot be queried).
     pub rgb: Option<KbdRgb>,

@@ -6,6 +6,8 @@ use common::*;
 use kestrel_core::error::ErrorKind;
 use kestrel_core::fan::Fan;
 use kestrel_core::ipc::Request;
+use kestrel_core::aura::Transport;
+use kestrel_core::keyboard::{KbdRgb, RgbBackend};
 use kestrel_core::SysFs;
 use kestreld::{Daemon, Options};
 
@@ -75,16 +77,174 @@ fn one_time_full_charge_ends_at_the_next_unplug() {
     assert_eq!(rig.get(THRESHOLD), "60");
 }
 
+/// `feature <hex>` line of a lighting report, padded to the 128 bytes the
+/// simulated keyboard declares.
+fn feature(head: &str) -> String {
+    let head: String = head.split_whitespace().collect();
+    format!("feature {head}{}", "00".repeat(128 - head.len() / 2))
+}
+
+const HANDSHAKE: [&str; 3] = [
+    "5d b9",
+    "5d 41 53 55 53 20 54 65 63 68 2e 49 6e 63 2e",
+    "5d 05 20 31 00 08",
+];
+
 #[test]
-fn keyboard_brightness_and_lighting() {
+fn keyboard_brightness_goes_through_the_led_class() {
     let mut rig = Rig::started();
-    let led = "/sys/class/leds/asus::kbd_backlight";
     rig.ok(Request::SetKbdBrightness { level: 1 });
     assert_eq!(rig.short_writes(), vec![w("brightness", "1")]);
     rig.clear();
     rig.ok(Request::SetKbdBrightness { level: 1 });
     assert!(rig.writes().is_empty());
     assert!(!rig.request(Request::SetKbdBrightness { level: 4 }).ok);
+    let kbd = rig.daemon.status(false).keyboard.unwrap();
+    assert_eq!(kbd.brightness, Some(1));
+    assert_eq!(kbd.max_brightness, 3);
+    assert!(rig.machine.aura_log().is_empty(), "brightness is not a lighting report");
+}
+
+#[test]
+fn keyboard_lighting_uses_the_usb_controller_when_there_is_one() {
+    let mut rig = Rig::started();
+    let led = "/sys/class/leds/asus::kbd_backlight";
+    let kbd = rig.daemon.status(false).keyboard.unwrap();
+    assert!(kbd.rgb_supported);
+    assert_eq!(kbd.rgb_backend, Some(RgbBackend::Usb));
+    assert_eq!(kbd.rgb_device.as_deref(), Some("0b05:19b6 on hidraw0"));
+    assert!(rig.machine.aura_log().is_empty(), "nothing is sent unasked");
+
+    // The first effect is preceded by the handshake.
+    let red: KbdRgb = serde_json::from_str(r##"{"mode":"static","color":"#ff0000"}"##).unwrap();
+    rig.ok(Request::SetKbdRgb { rgb: red, save: false });
+    let mut expected: Vec<String> = HANDSHAKE.iter().map(|p| feature(p)).collect();
+    expected.extend([
+        feature("5d b3 00 00 ff 00 00 eb"),
+        feature("5d b5"),
+        feature("5d b4"),
+    ]);
+    assert_eq!(rig.machine.aura_log(), expected);
+    // The WMI attribute, which does nothing on such keyboards, is not used.
+    assert_eq!(rig.get(&format!("{led}/kbd_rgb_mode")), "");
+    assert!(rig.writes().is_empty(), "{:?}", rig.short_writes());
+
+    // Later effects need no handshake. Breathe, colour cycle and strobe use
+    // the controller's own mode numbers and speed codes.
+    rig.machine.clear_aura_log();
+    for (json, head) in [
+        (r##"{"mode":"breathe","color":"#00ff80","speed":"fast"}"##, "5d b3 00 01 00 ff 80 f5"),
+        (r##"{"mode":"cycle","color":"#000000","speed":"slow"}"##, "5d b3 00 02 00 00 00 e1"),
+        (r##"{"mode":"strobe","color":"#102030","speed":"normal"}"##, "5d b3 00 0a 10 20 30 eb"),
+    ] {
+        let rgb: KbdRgb = serde_json::from_str(json).unwrap();
+        rig.ok(Request::SetKbdRgb { rgb, save: true });
+        assert_eq!(
+            rig.machine.aura_log(),
+            vec![feature(head), feature("5d b5"), feature("5d b4")],
+            "{json}"
+        );
+        assert_eq!(rig.daemon.status(false).keyboard.unwrap().rgb, Some(rgb));
+        rig.machine.clear_aura_log();
+    }
+
+    // The effect cannot be read back, so it is sent again on start, with a
+    // new handshake.
+    rig.restart();
+    rig.daemon.startup();
+    let log = rig.machine.aura_log();
+    assert_eq!(log.len(), 6);
+    assert_eq!(log[0], feature(HANDSHAKE[0]));
+    assert_eq!(log[3], feature("5d b3 00 0a 10 20 30 eb"));
+}
+
+#[test]
+fn a_failing_lighting_controller_is_reported_and_greeted_again() {
+    let mut rig = Rig::started();
+    let red: KbdRgb = serde_json::from_str(r##"{"mode":"static","color":"#ff0000"}"##).unwrap();
+    rig.ok(Request::SetKbdRgb { rgb: red, save: false });
+    rig.machine.clear_aura_log();
+
+    // The device node disappears (keyboard controller reset).
+    let node = rig.fs.resolve("/dev/hidraw0");
+    std::fs::remove_file(&node).unwrap();
+    let r = rig.err(Request::SetKbdRgb { rgb: red, save: false });
+    assert!(r.error.unwrap().contains("/dev/hidraw0"));
+
+    // Back again: the next effect starts with the handshake.
+    std::fs::write(&node, "").unwrap();
+    rig.ok(Request::SetKbdRgb { rgb: red, save: false });
+    let log = rig.machine.aura_log();
+    assert_eq!(log.len(), 6);
+    assert_eq!(log[0], feature(HANDSHAKE[0]));
+}
+
+#[test]
+fn a_controller_that_refuses_feature_reports_gets_output_reports() {
+    let mut rig = Rig::started();
+    rig.machine.refuse_aura_reports(Some(Transport::Feature));
+    let red: KbdRgb = serde_json::from_str(r##"{"mode":"static","color":"#ff0000"}"##).unwrap();
+    rig.ok(Request::SetKbdRgb { rgb: red, save: false });
+    // The whole sequence, handshake included, went out as output reports.
+    let log = rig.machine.aura_log();
+    assert_eq!(log.len(), 6, "{log:?}");
+    assert!(log.iter().all(|l| l.starts_with("output 5d")), "{log:?}");
+    assert!(log[0].starts_with("output 5db9"));
+    assert!(log[3].starts_with("output 5db30000ff0000eb"));
+
+    // The daemon remembers what worked: no further attempt with feature
+    // reports, even once the controller would take them.
+    rig.machine.refuse_aura_reports(None);
+    rig.machine.clear_aura_log();
+    let blue: KbdRgb = serde_json::from_str(r##"{"mode":"static","color":"#0000ff"}"##).unwrap();
+    rig.ok(Request::SetKbdRgb { rgb: blue, save: false });
+    let log = rig.machine.aura_log();
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert!(log.iter().all(|l| l.starts_with("output 5d")), "{log:?}");
+
+    // A controller that takes neither report type is an error.
+    let mut rig = Rig::started();
+    rig.machine.refuse_aura_reports(Some(Transport::Feature));
+    let node = rig.fs.resolve("/dev/hidraw0");
+    std::fs::remove_file(&node).unwrap();
+    let r = rig.err(Request::SetKbdRgb { rgb: red, save: false });
+    assert!(r.error.unwrap().contains("/dev/hidraw0"));
+}
+
+#[test]
+fn the_report_type_for_the_lighting_controller_is_configurable() {
+    let mut rig = Rig::new();
+    std::fs::create_dir_all(rig.config_path().parent().unwrap()).unwrap();
+    std::fs::write(
+        rig.config_path(),
+        "[keyboard]\naura_transport = \"output\"\n\n[keyboard.rgb]\nmode = \"static\"\ncolor = \"#0000ff\"\n",
+    )
+    .unwrap();
+    rig.restart();
+    rig.daemon.startup();
+    let log = rig.machine.aura_log();
+    assert_eq!(log.len(), 6);
+    assert!(log.iter().all(|l| l.starts_with("output 5d")), "{log:?}");
+    assert!(log[3].starts_with("output 5db300000000ffeb"));
+    // The setting survives the daemon rewriting its configuration.
+    rig.ok(Request::SetKbdBrightness { level: 2 });
+    rig.ok(Request::SetBatteryLimit { percent: 80 });
+    let saved = std::fs::read_to_string(rig.config_path()).unwrap();
+    assert!(saved.contains("aura_transport = \"output\""), "{saved}");
+}
+
+#[test]
+fn keyboards_without_a_usb_controller_use_the_wmi_attribute() {
+    let mut rig = Rig::new();
+    rig.machine.remove_aura();
+    rig.restart();
+    rig.daemon.startup();
+    rig.clear();
+    let led = "/sys/class/leds/asus::kbd_backlight";
+    let kbd = rig.daemon.status(false).keyboard.unwrap();
+    assert!(kbd.rgb_supported);
+    assert_eq!(kbd.rgb_backend, Some(RgbBackend::Wmi));
+    assert_eq!(kbd.rgb_device, None);
 
     let rgb = serde_json::from_str(r##"{"mode":"breathe","color":"#00ff80","speed":"fast"}"##).unwrap();
     rig.ok(Request::SetKbdRgb { rgb, save: false });
@@ -96,11 +256,7 @@ fn keyboard_brightness_and_lighting() {
             .unwrap(),
     });
     assert_eq!(rig.get(&format!("{led}/kbd_rgb_state")), "1 1 1 0 0");
-
-    let kbd = rig.daemon.status(false).keyboard.unwrap();
-    assert_eq!(kbd.brightness, Some(1));
-    assert_eq!(kbd.max_brightness, 3);
-    assert_eq!(kbd.rgb, Some(rgb));
+    assert_eq!(rig.daemon.status(false).keyboard.unwrap().rgb, Some(rgb));
 
     // The effect cannot be read back, so it is restored on start.
     rig.machine.set(&format!("{led}/kbd_rgb_mode"), "");
@@ -196,10 +352,10 @@ fn status_describes_limits_fans_and_sensors() {
     assert_eq!((pl2.min, pl2.max, pl2.step, pl2.default), (38, 110, 1, Some(110)));
     assert_eq!(pl2.unit, "W");
     assert!(pl2.adjustable);
-    assert_eq!(pl2.applied, None, "firmware default in force");
+    assert_eq!((pl2.current, pl2.applied), (Some(110), None), "default in force");
 
-    // A custom limit is reported as in force; once it is dropped the kernel
-    // still shows its cached value, but the status says "firmware default".
+    // A custom limit is reported as in force. Once it is dropped the value
+    // the kernel reports is the default again, because it was written back.
     let r = rig.set_limits(None, &[("ppt_pl2_sppt", 70)]);
     let find = |status: &kestrel_core::ipc::Status| {
         status
@@ -214,7 +370,7 @@ fn status_describes_limits_fans_and_sensors() {
         mode: None,
         names: vec![],
     });
-    assert_eq!(find(&r.status.unwrap()), (Some(70), None));
+    assert_eq!(find(&r.status.unwrap()), (Some(110), None));
 
     assert_eq!(status.sensors.cpu_temp, Some(63.0));
     assert_eq!(status.sensors.cpu_fan_rpm, Some(2300));

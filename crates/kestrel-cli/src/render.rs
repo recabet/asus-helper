@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use kestrel_core::config::ModeConfig;
 use kestrel_core::fan::Fan;
 use kestrel_core::ipc::{GpuStatus, LimitInfo, Sensors, Status};
+use kestrel_core::keyboard::RgbBackend;
 
 const LABEL_WIDTH: usize = 10;
 
@@ -134,26 +135,57 @@ pub fn gpu(gpu: &GpuStatus) -> String {
     out
 }
 
+/// Value and remarks for one limit. For the active mode the value is what
+/// the kernel reports as being in force; for another mode it is what that
+/// mode would set.
 fn limit_value(limit: &LimitInfo, mode: Option<&ModeConfig>, active: bool) -> (String, Vec<String>) {
     let custom = mode.and_then(|m| m.limits.get(&limit.name)).copied();
-    let value = custom.map_or_else(
-        || "firmware default".to_string(),
-        |v| format!("{v} {}", limit.unit),
-    );
-    let mut notes = vec![format!("{}..{}", limit.min, limit.max)];
-    if custom.is_some() {
-        notes.push("custom".into());
-    }
-    // Say so when the hardware is not (yet) running the configured value.
-    if active && custom.is_some() && limit.applied != custom {
-        notes.push(match limit.applied {
-            Some(v) => format!("{v} {} in force", limit.unit),
-            None => "not in force".into(),
-        });
-    }
+    let with_unit = |v: i64| format!("{v} {}", limit.unit).trim_end().to_string();
     if !limit.adjustable {
-        notes.push("fixed in the current power state".into());
+        // The range has collapsed, and the number the kernel remembers for
+        // this power source says nothing about what is in force.
+        let mut notes = vec!["fixed in the current power state".to_string()];
+        return match custom {
+            Some(wanted) => {
+                notes.push("custom value waits".into());
+                (with_unit(wanted), notes)
+            }
+            None => ("-".to_string(), notes),
+        };
     }
+    let mut notes = vec![format!("{}..{}", limit.min, limit.max)];
+
+    let in_force = if active { limit.current } else { None };
+    let value = match (in_force, custom) {
+        (Some(now), Some(wanted)) => {
+            notes.push(if now == wanted {
+                "custom".to_string()
+            } else {
+                // Clamped to the current range, or the write failed.
+                format!("custom {} not in force", with_unit(wanted))
+            });
+            with_unit(now)
+        }
+        (Some(now), None) => {
+            match limit.default {
+                Some(default) if default == now => notes.push("default".into()),
+                Some(default) => notes.push(format!("default {}", with_unit(default))),
+                None => {}
+            }
+            with_unit(now)
+        }
+        (None, Some(wanted)) => {
+            notes.push("custom".into());
+            with_unit(wanted)
+        }
+        (None, None) => match limit.default {
+            Some(default) => {
+                notes.push("default".into());
+                with_unit(default)
+            }
+            None => "firmware default".to_string(),
+        },
+    };
     (value, notes)
 }
 
@@ -346,6 +378,14 @@ pub fn status(status: &Status) -> String {
         if let Some(rgb) = &kbd.rgb {
             let _ = write!(text, ", {} {}", rgb.mode.label(), rgb.color);
         }
+        match (kbd.rgb_backend, &kbd.rgb_device) {
+            (Some(RgbBackend::Usb), Some(device)) => {
+                let _ = write!(text, " (lighting over USB, {device})");
+            }
+            (Some(RgbBackend::Usb), None) => text.push_str(" (lighting over USB)"),
+            (Some(RgbBackend::Wmi), _) => text.push_str(" (lighting over WMI)"),
+            (None, _) => {}
+        }
         row(&mut out, "Keyboard", text);
     }
 
@@ -366,4 +406,76 @@ pub fn status(status: &Status) -> String {
         row(&mut out, if i == 0 { "Notices" } else { "" }, notice);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kestrel_core::profile::Profile;
+
+    fn limit(current: Option<i64>, adjustable: bool) -> LimitInfo {
+        LimitInfo {
+            name: "ppt_pl1_spl".into(),
+            label: "CPU sustained".into(),
+            unit: "W".into(),
+            min: if adjustable { 30 } else { 0 },
+            max: if adjustable { 85 } else { 0 },
+            step: 1,
+            default: Some(85),
+            current,
+            applied: None,
+            adjustable,
+        }
+    }
+
+    fn mode(custom: Option<i64>) -> ModeConfig {
+        let mut mode = ModeConfig::new("Balanced", Profile::Balanced);
+        if let Some(value) = custom {
+            mode.limits.insert("ppt_pl1_spl".into(), value);
+        }
+        mode
+    }
+
+    fn shown(limit: &LimitInfo, custom: Option<i64>, active: bool) -> (String, String) {
+        let (value, notes) = limit_value(limit, Some(&mode(custom)), active);
+        (value, notes.join(", "))
+    }
+
+    #[test]
+    fn the_active_mode_shows_what_the_kernel_reports() {
+        let at = |current| limit(Some(current), true);
+        assert_eq!(shown(&at(85), None, true), ("85 W".into(), "30..85, default".into()));
+        assert_eq!(
+            shown(&at(40), None, true),
+            ("40 W".into(), "30..85, default 85 W".into())
+        );
+        assert_eq!(shown(&at(40), Some(40), true), ("40 W".into(), "30..85, custom".into()));
+        assert_eq!(
+            shown(&at(85), Some(40), true),
+            ("85 W".into(), "30..85, custom 40 W not in force".into())
+        );
+    }
+
+    #[test]
+    fn other_modes_show_what_they_would_set() {
+        let now = limit(Some(40), true);
+        assert_eq!(shown(&now, Some(60), false), ("60 W".into(), "30..85, custom".into()));
+        assert_eq!(shown(&now, None, false), ("85 W".into(), "30..85, default".into()));
+    }
+
+    #[test]
+    fn a_collapsed_range_hides_the_remembered_number() {
+        let fixed = limit(Some(0), false);
+        assert_eq!(
+            shown(&fixed, None, true),
+            ("-".into(), "fixed in the current power state".into())
+        );
+        assert_eq!(
+            shown(&fixed, Some(60), true),
+            (
+                "60 W".into(),
+                "fixed in the current power state, custom value waits".into()
+            )
+        );
+    }
 }

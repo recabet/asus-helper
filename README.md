@@ -3,7 +3,8 @@
 Performance, fan, GPU and battery control for ASUS ROG laptops on Linux.
 
 Kestrel talks to the kernel's own ASUS interfaces (`asus-armoury`,
-`platform_profile`, the `asus_custom_fan_curve` hwmon device) and gives you:
+`platform_profile`, the `asus_custom_fan_curve` hwmon device), and to the
+keyboard's USB lighting controller where there is one, and gives you:
 
 - **Performance modes**: Silent, Balanced, Turbo and your own, each with
   optional CPU/GPU power limits and fan curves; automatic switching between
@@ -113,7 +114,7 @@ kestrel gpu set eco            # eco | standard | ultimate | optimized
 kestrel limits get
 kestrel limits set --pl1 45 --pl2 60          # CPU sustained / boost, W
 kestrel limits set --tgp 90 --boost 15 --temp 80 --mode Turbo
-kestrel limits reset           # back to firmware defaults
+kestrel limits reset           # drop the mode's limits, write the defaults back
 
 kestrel fan show
 kestrel fan set --fan cpu --curve "30:0,40:5,50:10,60:20,70:35,80:55,90:70,100:100"
@@ -152,16 +153,19 @@ the daemon cannot be reached).
 A mode is a firmware profile (`quiet`, `balanced` or `performance`) plus
 optional overrides. Applying a mode always happens in the same order:
 
-1. set the firmware profile,
-2. wait a moment for the firmware to settle, then enable the custom fan
+1. put power limits the mode does not set, but which Kestrel changed
+   earlier, back to their defaults,
+2. set the firmware profile,
+3. wait a moment for the firmware to settle, then enable the custom fan
    curves,
-3. write the power limits.
+4. write the mode's power limits.
 
-The firmware throws custom limits and fan curves away whenever the profile
-changes, after resume from suspend, and when the charger is plugged in or
-removed. Kestrel re-applies the active mode in all three cases, and also when
-something else changes the profile (the fan key, `power-profiles-daemon`).
-Values that have not changed are not written again.
+Every profile change switches custom fan curves off, and the firmware may
+drop overrides after resume from suspend and when the charger is plugged in
+or removed. Kestrel re-applies the active mode in all three cases, and also
+when something else changes the profile (the fan key,
+`power-profiles-daemon`). Values that have not changed are not written
+again.
 
 Modes without overrides leave everything to the firmware.
 
@@ -181,11 +185,25 @@ name: `kestrel limits set --set ppt_platform_sppt=70`.
 On some models (the GU605CR among them) the kernel only accepts CPU power
 limits while a custom fan curve is enabled. If a mode has limits but no
 curve of its own, Kestrel enables the firmware's default curve as a "custom"
-curve for that purpose, which changes nothing about how the fans behave.
+curve for that purpose, which changes nothing about how the fans behave. The
+curve stays enabled for as long as the mode with the limits is active.
 
-The kernel cannot report which limits the firmware is really using at the
-moment; where Kestrel has not set a limit it therefore shows "firmware
-default" rather than a number.
+A limit stays in force until another value is written: on the GU605CR
+neither a profile change nor re-applying the profile resets it. Kestrel
+therefore keeps track of the limits it has written since boot (in
+`/run/kestrel/limits_written`). When a mode no longer sets one of them,
+because you switched modes or ran `kestrel limits reset`, it writes the
+default the kernel reports for that limit (`default_value`). `kestrel limits
+reset` on the active mode goes one step further and also resets limits that
+something else changed. Limits without a usable default, or which are fixed
+in the current power state, are left alone and named in the answer; the
+latter are reset as soon as they can be.
+
+`kestrel limits get` and `kestrel status` show the value the kernel reports
+as being in force for the active mode, marked `custom` or `default`. Note
+that the kernel's default is one number per power source, not per profile;
+for the CPU limits it usually equals the maximum, which means "no extra
+cap".
 
 ### Fan curves
 
@@ -255,12 +273,26 @@ or the daemon restarts.
 
 ### Keyboard
 
-Brightness is the usual 0-3. The RGB effect (`static`, `breathe`, `cycle`,
-`strobe`; speed `slow`, `normal`, `fast`) is written through the kernel's
-`kbd_rgb_mode` attribute and re-applied when the daemon starts, since the
-keyboard cannot be asked what it is showing. `--save` additionally stores the
-effect in the keyboard's own memory. `kestrel kbd state` chooses whether the
-lighting is on during boot, while awake, while asleep and when shut down.
+Brightness is the usual 0-3 and goes through the kernel's LED class. The
+RGB effect (`static`, `breathe`, `cycle`, `strobe`; speed `slow`, `normal`,
+`fast`) takes one of two routes:
+
+- **USB lighting controller.** On recent models (the GU605CR among them)
+  the LEDs belong to the keyboard's own USB controller. The daemon looks
+  through `/sys/class/hidraw` for an ASUS device (vendor `0b05`) whose
+  report descriptor declares report `0x5d` on usage page `0xff31`, and talks
+  to it through its `/dev/hidraw*` node with the Aura protocol. Neither the
+  node number nor the product ID is assumed. This route is used whenever
+  such a device exists.
+- **WMI.** Otherwise the effect is written to the kernel's `kbd_rgb_mode`
+  attribute. `--save` additionally stores it in the keyboard's own memory;
+  the USB route always sends the controller's set and apply reports, so the
+  flag changes nothing there.
+
+`kestrel status` tells which route is in use. The effect is sent again when
+the daemon starts and after resume, since the keyboard cannot be asked what
+it is showing. `kestrel kbd state` chooses whether the lighting is on during
+boot, while awake, while asleep and when shut down (WMI only).
 
 ### Coexistence
 
@@ -290,6 +322,10 @@ battery_limit = 80
 enabled = true
 on_ac = "Turbo"
 on_battery = "Silent"
+
+[keyboard]
+# aura_transport = "output"      # how reports reach a USB lighting
+#                                # controller: "feature" (default) or "output"
 
 [keyboard.rgb]
 mode = "static"
@@ -354,7 +390,8 @@ export KESTREL_SOCKET=/tmp/kestrel-sim/kestrel.sock
 
 `--simulate` needs no root. It creates a fake `/sys` tree in the given
 directory, modelled on the GU605CR, with an emulation of the firmware's
-behaviour (profile changes resetting limits, ranges, the PCI bus and so on),
+behaviour (profile changes switching fan curves off, limit ranges, the
+keyboard's lighting controller, the PCI bus and so on),
 and never touches the real one.
 
 ## Troubleshooting
@@ -369,6 +406,15 @@ and never touches the real one.
   wrong for your model, set `ppt_needs_fan_curve` under `[settings]`.
 - **Eco is refused**: see [GPU modes](#gpu-modes). `kestrel gpu get` lists
   the programs in the way.
+- **The keyboard colour does not change**: `kestrel status` shows whether
+  the lighting goes over USB or WMI, and the journal names the device at
+  startup ("keyboard lighting: ..."). Check that the backlight is not off
+  (`kestrel kbd brightness 3`). A controller that refuses the reports it is
+  sent is switched to the other report type automatically, with a line in
+  the journal. One that accepts them and still ignores the effect cannot be
+  told apart from a working one, so try the other report type by hand: stop
+  the daemon, put `aura_transport = "output"` under `[keyboard]` in
+  `/etc/kestrel/config.toml`, and start it again.
 
 ## Development
 

@@ -12,7 +12,7 @@ use eframe::egui::{
 use kestrel_core::fan::{Fan, FanCurve, SAFETY_MIN_PERCENT, SAFETY_TEMP_C};
 use kestrel_core::gpu::GpuMode;
 use kestrel_core::ipc::{Request, Sensors, Status, ToggleInfo};
-use kestrel_core::keyboard::{Color, KbdRgb, RgbMode, RgbSpeed};
+use kestrel_core::keyboard::{Color, KbdRgb, RgbBackend, RgbMode, RgbSpeed};
 use kestrel_core::profile::Profile;
 
 use crate::curve::{self, CurveEditor, CurveView};
@@ -106,10 +106,10 @@ impl LimitsDraft {
                 let stored = custom.get(&limit.name).copied();
                 LimitEdit {
                     custom: stored.is_some(),
+                    // A slider starts at the value that is in force now.
                     value: stored
-                        .or(limit.applied)
-                        .or(limit.default)
                         .or(limit.current)
+                        .or(limit.default)
                         .unwrap_or(limit.max),
                 }
             });
@@ -321,6 +321,18 @@ fn card(
             body(ui);
         });
     ui.add_space(2.0);
+}
+
+/// What a limit the mode does not customise is currently set to.
+fn limit_in_force(limit: &kestrel_core::ipc::LimitInfo) -> String {
+    let with_unit = |v: i64| format!("{v} {}", limit.unit).trim_end().to_string();
+    match (limit.current, limit.default) {
+        (Some(now), Some(default)) if now == default => format!("{} (default)", with_unit(now)),
+        (Some(now), Some(default)) => format!("{} (default is {})", with_unit(now), with_unit(default)),
+        (Some(now), None) => with_unit(now),
+        (None, Some(default)) => format!("{} (default)", with_unit(default)),
+        (None, None) => "firmware default".to_string(),
+    }
 }
 
 fn weak(text: impl Into<String>) -> RichText {
@@ -811,7 +823,7 @@ impl App {
                                     .suffix(format!(" {}", limit.unit)),
                             );
                         } else {
-                            ui.label(weak("firmware default"));
+                            ui.label(weak(limit_in_force(limit)));
                         }
                     });
                 }
@@ -824,9 +836,15 @@ impl App {
                             link.send(request);
                         }
                     }
+                    // Also offered when a value in force is not the default
+                    // although the mode does not set it.
                     let has_custom = draft.base.as_ref().is_some_and(|b| !b.custom.is_empty());
+                    let off_default = status.limits.iter().any(|l| {
+                        l.adjustable && l.default.is_some() && l.current != l.default
+                    });
                     if ui
-                        .add_enabled(has_custom, Button::new("Reset to firmware defaults"))
+                        .add_enabled(has_custom || off_default, Button::new("Reset to defaults"))
+                        .on_hover_text("Remove the custom limits of this mode and write the default values back")
                         .clicked()
                     {
                         link.send(Request::ResetLimits {
@@ -1108,10 +1126,16 @@ impl App {
                                 }
                             });
                     });
-                    save = ui
-                        .button("Save")
-                        .on_hover_text("Store this effect in the keyboard so it survives a reboot")
-                        .clicked();
+                    // Over USB the set and apply reports are always sent;
+                    // only the WMI route has a separate "save".
+                    if keyboard.rgb_backend != Some(RgbBackend::Usb) {
+                        save = ui
+                            .button("Save")
+                            .on_hover_text(
+                                "Store this effect in the keyboard so it survives a reboot",
+                            )
+                            .clicked();
+                    }
                 });
                 let rgb = *rgb;
                 if rgb != before || save {
@@ -1358,5 +1382,29 @@ mod tests {
         let mut draft = Draft::<u8>::default();
         draft.sync(&55, true);
         assert_eq!(draft.value, Some(55));
+    }
+
+    #[test]
+    fn limits_without_a_custom_value_show_what_is_in_force() {
+        let limit = |current, default| kestrel_core::ipc::LimitInfo {
+            name: "ppt_pl1_spl".into(),
+            label: "CPU sustained".into(),
+            unit: "W".into(),
+            min: 30,
+            max: 85,
+            step: 1,
+            default,
+            current,
+            applied: None,
+            adjustable: true,
+        };
+        assert_eq!(limit_in_force(&limit(Some(85), Some(85))), "85 W (default)");
+        assert_eq!(
+            limit_in_force(&limit(Some(40), Some(85))),
+            "40 W (default is 85 W)"
+        );
+        assert_eq!(limit_in_force(&limit(Some(40), None)), "40 W");
+        assert_eq!(limit_in_force(&limit(None, Some(85))), "85 W (default)");
+        assert_eq!(limit_in_force(&limit(None, None)), "firmware default");
     }
 }

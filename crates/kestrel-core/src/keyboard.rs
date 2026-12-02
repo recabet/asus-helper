@@ -1,16 +1,24 @@
 //! Keyboard backlight (`asus::kbd_backlight` LED class device).
 //!
-//! Brightness is a plain LED brightness. Colour and effect use the asus-wmi
-//! `kbd_rgb_mode` attribute, which takes `cmd mode red green blue speed`:
-//! `cmd` 0 applies the setting and 1 also stores it in firmware; the kernel
-//! accepts modes below 12 except 9 and speeds 0..2. `kbd_rgb_state` takes
-//! `cmd boot awake sleep shutdown` flags. Both are write-only.
+//! Brightness is a plain LED brightness. Colour and effect have two possible
+//! routes:
+//!
+//! * the keyboard's own USB lighting controller ([`crate::aura`]), which is
+//!   what recent ROG laptops need and is preferred whenever it exists;
+//! * the asus-wmi `kbd_rgb_mode` attribute, which takes
+//!   `cmd mode red green blue speed`: `cmd` 0 applies the setting and 1 also
+//!   stores it in firmware; the kernel accepts modes below 12 except 9 and
+//!   speeds 0..2.
+//!
+//! `kbd_rgb_state` takes `cmd boot awake sleep shutdown` flags. The WMI
+//! attributes are write-only.
 
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::aura::{AuraDevice, Transport};
 use crate::error::{Error, Result};
 use crate::sysfs::SysFs;
 
@@ -217,12 +225,37 @@ impl KbdRgbState {
     }
 }
 
+/// The route colour and effect take to the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RgbBackend {
+    /// The keyboard's USB lighting controller (Aura).
+    Usb,
+    /// The asus-wmi `kbd_rgb_mode` attribute.
+    Wmi,
+}
+
+/// How an effect is to be written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RgbWrite {
+    /// WMI: also store the effect in firmware. The USB controller always
+    /// stores what it is given.
+    pub save: bool,
+    /// USB: preferred report type.
+    pub transport: Transport,
+    /// USB: announce the host first (once after the controller powered up).
+    pub handshake: bool,
+}
+
 /// The keyboard backlight device, when present.
 #[derive(Debug, Clone)]
 pub struct Keyboard {
     pub max_brightness: u8,
+    /// The asus-wmi `kbd_rgb_mode` attribute exists.
     pub has_rgb: bool,
     pub has_rgb_state: bool,
+    /// The keyboard's own lighting controller, when it has one.
+    pub aura: Option<AuraDevice>,
 }
 
 impl Keyboard {
@@ -239,7 +272,20 @@ impl Keyboard {
             max_brightness: max,
             has_rgb: fs.exists(&format!("{KBD_LED}/kbd_rgb_mode")),
             has_rgb_state: fs.exists(&format!("{KBD_LED}/kbd_rgb_state")),
+            aura: AuraDevice::discover(fs),
         })
+    }
+
+    /// How colour and effect reach this keyboard: the USB controller when
+    /// there is one, WMI otherwise.
+    pub fn rgb_backend(&self) -> Option<RgbBackend> {
+        if self.aura.is_some() {
+            Some(RgbBackend::Usb)
+        } else if self.has_rgb {
+            Some(RgbBackend::Wmi)
+        } else {
+            None
+        }
     }
 
     pub fn brightness(&self, fs: &SysFs) -> Option<u8> {
@@ -259,12 +305,13 @@ impl Keyboard {
         fs.write_if_changed(&format!("{KBD_LED}/brightness"), &level.to_string())
     }
 
-    /// Apply a lighting effect. `save` additionally stores it in firmware.
-    pub fn set_rgb(&self, fs: &SysFs, rgb: &KbdRgb, save: bool) -> Result<()> {
-        if !self.has_rgb {
-            return Err(Error::Unsupported("keyboard RGB control".into()));
+    /// Apply a lighting effect through the backend this keyboard uses.
+    pub fn set_rgb(&self, fs: &SysFs, rgb: &KbdRgb, how: RgbWrite) -> Result<()> {
+        match (&self.aura, self.has_rgb) {
+            (Some(aura), _) => aura.set_effect(fs, how.transport, rgb, how.handshake),
+            (None, true) => fs.write(&format!("{KBD_LED}/kbd_rgb_mode"), &rgb.command(how.save)),
+            (None, false) => Err(Error::Unsupported("keyboard RGB control".into())),
         }
-        fs.write(&format!("{KBD_LED}/kbd_rgb_mode"), &rgb.command(save))
     }
 
     pub fn set_rgb_state(&self, fs: &SysFs, state: &KbdRgbState) -> Result<()> {
@@ -326,18 +373,60 @@ mod tests {
     }
 
     #[test]
-    fn rgb_is_written_in_kernel_format() {
+    fn wmi_only_keyboards_get_the_kernel_format() {
         let dir = tempfile::tempdir().unwrap();
         let m = FakeMachine::create(dir.path()).unwrap();
+        m.remove_aura();
         let fs = m.fs();
         let kbd = Keyboard::discover(&fs).unwrap();
+        assert_eq!(kbd.rgb_backend(), Some(RgbBackend::Wmi));
         let rgb = KbdRgb {
             mode: RgbMode::Static,
             color: "#00ff00".parse().unwrap(),
             speed: RgbSpeed::Normal,
         };
-        kbd.set_rgb(&fs, &rgb, false).unwrap();
+        kbd.set_rgb(&fs, &rgb, RgbWrite::default()).unwrap();
         assert_eq!(m.get(&format!("{KBD_LED}/kbd_rgb_mode")), "0 0 0 255 0 1");
+        let save = RgbWrite {
+            save: true,
+            ..RgbWrite::default()
+        };
+        kbd.set_rgb(&fs, &rgb, save).unwrap();
+        assert_eq!(m.get(&format!("{KBD_LED}/kbd_rgb_mode")), "1 0 0 255 0 1");
+    }
+
+    #[test]
+    fn the_usb_controller_is_preferred_over_wmi() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = FakeMachine::create(dir.path()).unwrap();
+        let fs = m.fs();
+        let kbd = Keyboard::discover(&fs).unwrap();
+        // Both routes exist on this machine.
+        assert!(kbd.has_rgb);
+        assert_eq!(kbd.rgb_backend(), Some(RgbBackend::Usb));
+        let rgb = KbdRgb {
+            mode: RgbMode::Static,
+            color: "#00ff00".parse().unwrap(),
+            speed: RgbSpeed::Normal,
+        };
+        let first = RgbWrite {
+            handshake: true,
+            ..RgbWrite::default()
+        };
+        kbd.set_rgb(&fs, &rgb, first).unwrap();
+        let reports = m.aura_reports();
+        assert_eq!(reports.len(), 6, "handshake (3) + effect, set, apply");
+        assert_eq!(&reports[3][..8], &[0x5d, 0xb3, 0x00, 0x00, 0x00, 0xff, 0x00, 0xeb]);
+        // Nothing went to the WMI attribute, which does nothing here.
+        assert_eq!(m.get(&format!("{KBD_LED}/kbd_rgb_mode")), "");
+        assert!(fs.writes().is_empty());
+
+        // A keyboard without either has no RGB support.
+        m.remove_aura();
+        std::fs::remove_file(fs.resolve(&format!("{KBD_LED}/kbd_rgb_mode"))).unwrap();
+        let plain = Keyboard::discover(&fs).unwrap();
+        assert_eq!(plain.rgb_backend(), None);
+        assert!(plain.set_rgb(&fs, &rgb, RgbWrite::default()).is_err());
     }
 
     #[test]

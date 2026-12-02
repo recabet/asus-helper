@@ -292,7 +292,8 @@ impl FwAttrs {
     }
 
     /// Current value as reported by the kernel. For the power tunables this
-    /// is the last value the kernel accepted, not a firmware read-back.
+    /// is the last value the kernel accepted; the firmware keeps it in force
+    /// until another one is written (a profile change does not reset it).
     pub fn read(&self, fs: &SysFs, name: &str) -> Result<i64> {
         fs.read_i64(&self.require(name)?.value_path)
     }
@@ -367,6 +368,30 @@ impl FwAttrs {
         }
     }
 
+    /// The default the kernel reports for an integer attribute, when it can
+    /// be written right now: the attribute is writable, its range is not
+    /// collapsed and the default lies inside it. `None` otherwise.
+    pub fn restorable_default(&self, fs: &SysFs, name: &str) -> Option<i64> {
+        let attr = self.get(name)?;
+        if attr.read_only {
+            return None;
+        }
+        match self.kind_now(fs, name).ok()? {
+            AttrKind::Integer {
+                min,
+                max,
+                step,
+                default: Some(default),
+            } if min < max
+                && (min..=max).contains(&default)
+                && (step <= 1 || (default - min) % step == 0) =>
+            {
+                Some(default)
+            }
+            _ => None,
+        }
+    }
+
     /// Validate and write. With `force` false the write is skipped when the
     /// kernel already reports the value.
     pub fn write(&self, fs: &SysFs, name: &str, value: i64, force: bool) -> Result<Written> {
@@ -438,6 +463,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let m = FakeMachine::create(dir.path()).unwrap();
         (dir, m)
+    }
+
+    #[test]
+    fn defaults_are_only_offered_when_they_can_be_written() {
+        let (_d, m) = machine();
+        let fs = m.fs();
+        let attrs = FwAttrs::discover(&fs);
+        assert_eq!(attrs.restorable_default(&fs, "ppt_pl1_spl"), Some(85));
+        assert_eq!(attrs.restorable_default(&fs, "nv_tgp"), Some(90));
+        // Read-only, enumerations and unknown names have none.
+        assert_eq!(attrs.restorable_default(&fs, "nv_base_tgp"), None);
+        assert_eq!(attrs.restorable_default(&fs, PANEL_OVERDRIVE), None);
+        assert_eq!(attrs.restorable_default(&fs, "ppt_nonexistent"), None);
+
+        // On battery the GPU tunables have no range: nothing to restore to.
+        m.set_ac(false);
+        assert_eq!(attrs.restorable_default(&fs, "nv_tgp"), None);
+        assert_eq!(attrs.restorable_default(&fs, "ppt_pl1_spl"), Some(85));
+        m.set_ac(true);
+
+        // A default outside the range the kernel accepts is not trusted.
+        m.set(&format!("{ARMOURY_DIR}/ppt_pl1_spl/default_value"), "120");
+        assert_eq!(attrs.restorable_default(&fs, "ppt_pl1_spl"), None);
+        // No default_value file at all (as on kernels without it).
+        std::fs::remove_file(fs.resolve(&format!("{ARMOURY_DIR}/ppt_pl2_sppt/default_value")))
+            .unwrap();
+        assert_eq!(attrs.restorable_default(&fs, "ppt_pl2_sppt"), None);
     }
 
     #[test]

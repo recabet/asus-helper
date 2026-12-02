@@ -192,12 +192,43 @@ fn limits_commands() {
     bench.ok(&["mode", "set", "Balanced"]);
     assert_eq!(bench.attr("ppt_pl1_spl"), "45");
 
+    // Resetting one limit writes its default back and shows it.
     bench.ok(&["limits", "reset", "pl1"]);
+    assert_eq!(bench.attr("ppt_pl1_spl"), "85");
+    assert_eq!(bench.attr("ppt_pl2_sppt"), "60");
     let shown = bench.ok(&["limits", "get"]);
     assert!(shown.contains("60 W"), "{shown}");
     assert!(!shown.contains("45 W"), "{shown}");
+    let pl1 = shown.lines().find(|l| l.starts_with("ppt_pl1_spl")).unwrap();
+    assert!(pl1.contains("85 W") && pl1.contains("default"), "{pl1}");
+    assert!(!pl1.contains("custom"), "{pl1}");
+
+    // Resetting everything: every limit reads its default again, and the
+    // values in force are shown rather than a placeholder.
     bench.ok(&["limits", "reset"]);
-    assert!(!bench.ok(&["limits", "get"]).contains("custom"));
+    for (name, default) in [
+        ("ppt_pl1_spl", "85"),
+        ("ppt_pl2_sppt", "110"),
+        ("nv_tgp", "90"),
+        ("nv_dynamic_boost", "20"),
+        ("nv_temp_target", "87"),
+    ] {
+        assert_eq!(bench.attr(name), default, "{name}");
+    }
+    let shown = bench.ok(&["limits", "get"]);
+    assert!(!shown.contains("custom"), "{shown}");
+    assert!(!shown.contains("firmware default"), "{shown}");
+    assert!(shown.contains("110 W") && shown.contains("87 °C"), "{shown}");
+    assert_eq!(shown.matches("default").count(), 5, "{shown}");
+
+    // A value in force that neither the mode nor the default explains is
+    // shown as it is, with the default next to it.
+    bench
+        .machine
+        .set(&format!("{ARMOURY_DIR}/ppt_pl2_sppt/current_value"), "70");
+    let shown = bench.ok(&["limits", "get"]);
+    let pl2 = shown.lines().find(|l| l.starts_with("ppt_pl2_sppt")).unwrap();
+    assert!(pl2.contains("70 W") && pl2.contains("default 110 W"), "{pl2}");
     let (code, _) = bench.fail(&["limits", "get", "--mode", "Nope"]);
     assert_eq!(code, 2);
 }
@@ -310,14 +341,33 @@ fn battery_keyboard_and_switches() {
     let (code, _) = bench.fail(&["kbd", "brightness", "9"]);
     assert_eq!(code, 1);
 
-    bench.ok(&["kbd", "rgb", "--color", "ff8000"]);
-    assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_mode")), "0 0 255 128 0 1");
+    // This keyboard has a USB lighting controller: the effect goes there as
+    // handshake (first time), effect, set, apply; the WMI file stays unused.
+    bench.ok(&["kbd", "rgb", "--mode", "static", "--color", "ff0000"]);
+    let reports = bench.machine.aura_reports();
+    assert_eq!(reports.len(), 6, "{:?}", bench.machine.aura_log());
+    assert!(reports.iter().all(|r| r.len() == 128));
+    assert_eq!(&reports[0][..2], &[0x5d, 0xb9]);
+    assert_eq!(&reports[1][..15], b"]ASUS Tech.Inc.");
+    assert_eq!(&reports[2][..6], &[0x5d, 0x05, 0x20, 0x31, 0x00, 0x08]);
+    assert_eq!(&reports[3][..9], &[0x5d, 0xb3, 0x00, 0x00, 0xff, 0x00, 0x00, 0xeb, 0x00]);
+    assert_eq!(&reports[4][..2], &[0x5d, 0xb5]);
+    assert_eq!(&reports[5][..2], &[0x5d, 0xb4]);
+    assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_mode")), "");
+
     // Unspecified parts keep their previous value.
+    bench.machine.clear_aura_log();
+    bench.ok(&["kbd", "rgb", "--color", "ff8000"]);
     bench.ok(&["kbd", "rgb", "--mode", "breathe", "--speed", "fast", "--save"]);
-    assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_mode")), "1 1 255 128 0 2");
+    let reports = bench.machine.aura_reports();
+    assert_eq!(reports.len(), 6, "two effects, no second handshake");
+    assert_eq!(&reports[0][..8], &[0x5d, 0xb3, 0x00, 0x00, 0xff, 0x80, 0x00, 0xeb]);
+    assert_eq!(&reports[3][..8], &[0x5d, 0xb3, 0x00, 0x01, 0xff, 0x80, 0x00, 0xf5]);
     bench.ok(&["kbd", "state", "--sleep", "on", "--boot", "off"]);
     assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_state")), "1 0 1 1 0");
-    assert!(bench.ok(&["status"]).contains("Breathe #ff8000"));
+    let status = bench.ok(&["status"]);
+    assert!(status.contains("Breathe #ff8000"), "{status}");
+    assert!(status.contains("lighting over USB, 0b05:19b6 on hidraw0"), "{status}");
 
     bench.ok(&["overdrive", "off"]);
     assert_eq!(bench.attr("panel_overdrive"), "0");

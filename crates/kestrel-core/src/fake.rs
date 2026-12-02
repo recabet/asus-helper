@@ -6,6 +6,14 @@
 //! which other attributes change as a side effect. The emulation follows the
 //! upstream `asus-wmi` / `asus-armoury` sources closely enough that ordering
 //! mistakes in the daemon show up as test failures.
+//!
+//! Two properties of the real machine matter in particular:
+//!
+//! * A profile (thermal policy) write switches every custom fan curve off,
+//!   but it does **not** touch the power limits: a `ppt_*`/`nv_*` value stays
+//!   in force, and readable in `current_value`, until something writes a
+//!   different one or the machine reboots.
+//! * CPU power limits are only accepted while a custom fan curve is enabled.
 
 use std::fs;
 use std::io;
@@ -15,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::attrs::{ARMOURY_DIR, LEGACY_DIR};
+use crate::aura::{Transport, HIDRAW_CLASS, REFUSE_SUFFIX};
 use crate::error::{EBUSY, EINVAL, ENODEV};
 use crate::fan::{CURVE_POINTS, HWMON_CURVES};
 use crate::gpu::{PCI_DEVICES, PCI_RESCAN};
@@ -30,6 +39,29 @@ const DGPU_ADDR: &str = "0000:01:00.0";
 const DGPU_AUDIO_ADDR: &str = "0000:01:00.1";
 /// Where detached PCI devices wait for a rescan.
 const PCI_STASH: &str = "/fake/pci-stash";
+/// Where the limits the kernel remembers for the other power source wait.
+const TUNABLES_STASH: &str = "/fake/tunables";
+/// Power limits the kernel keeps separately for AC and battery.
+const TUNABLES: [&str; 5] = [
+    "ppt_pl1_spl",
+    "ppt_pl2_sppt",
+    "nv_tgp",
+    "nv_dynamic_boost",
+    "nv_temp_target",
+];
+/// GPU tunables without a range on battery, with their range on AC.
+const AC_ONLY_TUNABLES: [(&str, &str, &str); 2] =
+    [("nv_tgp", "80", "105"), ("nv_dynamic_boost", "5", "20")];
+/// hidraw node of the keyboard's lighting controller.
+const AURA_NODE: &str = "hidraw0";
+/// Report descriptor of the GU605CR keyboard (USB 0b05:19b6).
+const AURA_DESCRIPTOR: &[u8] = include_bytes!("../fixtures/aura_0b05_19b6.hid");
+/// Start of the touchpad's descriptor: a HID device without lighting.
+const TOUCHPAD_DESCRIPTOR: &[u8] = &[
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19,
+    0x01, 0x29, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02, 0x95, 0x06,
+    0x81, 0x03, 0xc0, 0xc0,
+];
 
 /// Factory fan curves per profile: `(temperatures, duty percent)` for the
 /// CPU and the GPU fan.
@@ -395,19 +427,49 @@ impl FakeMachine {
         fs::create_dir_all(self.real(path))
     }
 
-    /// Plug or unplug the charger. Like the real kernel, the GPU tunables
-    /// have no range on battery for this model.
+    /// Plug or unplug the charger.
+    ///
+    /// Like the real kernel, the GPU tunables have no range on battery for
+    /// this model, and `current_value` of every power limit switches to what
+    /// was last written on the new power source (the driver keeps one set of
+    /// remembered values for AC and one for battery). The firmware itself
+    /// holds a single value per limit, which the kernel cannot read back.
     pub fn set_ac(&self, online: bool) {
+        let was_online = self.get(&format!("{AC_DIR}/online")) != "0";
         self.set(&format!("{AC_DIR}/online"), if online { "1" } else { "0" });
         self.set(
             &format!("{BAT_DIR}/status"),
             if online { "Full" } else { "Discharging" },
         );
-        for (attr, min, max) in [("nv_tgp", "80", "105"), ("nv_dynamic_boost", "5", "20")] {
+        for (attr, min, max) in AC_ONLY_TUNABLES {
             let dir = format!("{ARMOURY_DIR}/{attr}");
             for (file, on_ac) in [("min_value", min), ("max_value", max)] {
                 self.set(&format!("{dir}/{file}"), if online { on_ac } else { "0" });
             }
+        }
+        if was_online == online {
+            return;
+        }
+        let stash = |ac: bool, attr: &str| {
+            format!("{TUNABLES_STASH}/{}/{attr}", if ac { "ac" } else { "dc" })
+        };
+        for attr in TUNABLES {
+            let dir = format!("{ARMOURY_DIR}/{attr}");
+            let current = format!("{dir}/current_value");
+            if !self.real(&current).exists() {
+                continue;
+            }
+            self.set(&stash(was_online, attr), &self.get(&current));
+            let remembered = stash(online, attr);
+            let value = if self.real(&remembered).exists() {
+                self.get(&remembered)
+            } else if !online && AC_ONLY_TUNABLES.iter().any(|(name, ..)| *name == attr) {
+                // Never written on battery, and nothing to initialise it to.
+                "0".to_string()
+            } else {
+                self.get(&format!("{dir}/default_value"))
+            };
+            self.set(&current, &value);
         }
     }
 
@@ -441,6 +503,74 @@ impl FakeMachine {
 
     pub fn remove_process(&self, pid: u32) {
         let _ = fs::remove_dir_all(self.real(&format!("/proc/{pid}")));
+    }
+
+    /// Add a HID device with its hidraw node. The node is a plain file that
+    /// collects the reports sent to it, one line each.
+    pub fn add_hid_device(&self, node: &str, vendor: u16, product: u16, name: &str, descriptor: &[u8]) {
+        let dir = format!("{HIDRAW_CLASS}/{node}/device");
+        self.set(
+            &format!("{dir}/uevent"),
+            &format!(
+                "DRIVER=hid-generic\nHID_ID=0003:{vendor:08X}:{product:08X}\nHID_NAME={name}\n\
+                 HID_PHYS=usb-0000:00:14.0-6/input0\nHID_UNIQ=\n\
+                 MODALIAS=hid:b0003g0001v{vendor:08X}p{product:08X}\n"
+            ),
+        );
+        fs::write(self.real(&format!("{dir}/report_descriptor")), descriptor)
+            .expect("write fake report descriptor");
+        self.set(&format!("/dev/{node}"), "");
+    }
+
+    /// Turn the machine into a model whose keyboard lighting is only
+    /// reachable through WMI: no HID lighting controller at all.
+    pub fn remove_aura(&self) {
+        if let Ok(entries) = fs::read_dir(self.real(HIDRAW_CLASS)) {
+            for entry in entries.flatten() {
+                let _ = fs::remove_dir_all(entry.path());
+                let _ = fs::remove_file(self.real("/dev").join(entry.file_name()));
+            }
+        }
+    }
+
+    /// What was sent to a hidraw node, one `<transport> <hex>` line per
+    /// report.
+    pub fn hid_log(&self, node: &str) -> Vec<String> {
+        self.get(&format!("/dev/{node}"))
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Reports sent to the keyboard's lighting controller.
+    pub fn aura_log(&self) -> Vec<String> {
+        self.hid_log(AURA_NODE)
+    }
+
+    /// The same as raw bytes.
+    pub fn aura_reports(&self) -> Vec<Vec<u8>> {
+        self.aura_log()
+            .iter()
+            .filter_map(|line| line.split_whitespace().nth(1).map(str::to_string))
+            .map(|hex| {
+                (0..hex.len() / 2)
+                    .filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+                    .collect()
+            })
+            .collect()
+    }
+
+    pub fn clear_aura_log(&self) {
+        self.set(&format!("/dev/{AURA_NODE}"), "");
+    }
+
+    /// Make the lighting controller refuse one report type (`EPIPE`, like a
+    /// stalled USB request), or accept both again.
+    pub fn refuse_aura_reports(&self, transport: Option<Transport>) {
+        self.set(
+            &format!("/dev/{AURA_NODE}{REFUSE_SUFFIX}"),
+            transport.map_or("", Transport::label),
+        );
     }
 
     fn armoury_enum(&self, name: &str, value: &str, possible: &str, display: &str, rw: bool) {
@@ -656,6 +786,17 @@ impl FakeMachine {
         ] {
             self.set(&format!("{KBD_LED}/{file}"), value);
         }
+
+        // HID: the keyboard (with its lighting controller) and the touchpad
+        self.mkdir(HIDRAW_CLASS)?;
+        self.add_hid_device(
+            AURA_NODE,
+            0x0b05,
+            0x19b6,
+            "ITE Tech. Inc. ITE Device(8910)",
+            AURA_DESCRIPTOR,
+        );
+        self.add_hid_device("hidraw1", 0x2808, 0x0219, "ASUF1209:00 2808:0219", TOUCHPAD_DESCRIPTOR);
 
         // PCI: Intel iGPU, NVIDIA dGPU with its HDMI audio function
         self.set(PCI_RESCAN, "");

@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::aura::Transport;
 use crate::error::{Error, Result};
 use crate::fan::{Fan, FanCurve};
 use crate::gpu::GpuMode;
@@ -123,6 +124,14 @@ pub struct KeyboardConfig {
     pub rgb: Option<KbdRgb>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rgb_state: Option<KbdRgbState>,
+    /// Report type used to talk to a USB lighting controller: `"feature"`
+    /// (the default) or `"output"`.
+    #[serde(skip_serializing_if = "is_default_transport")]
+    pub aura_transport: Transport,
+}
+
+fn is_default_transport(transport: &Transport) -> bool {
+    *transport == Transport::default()
 }
 
 /// Daemon behaviour knobs.
