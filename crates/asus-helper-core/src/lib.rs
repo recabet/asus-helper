@@ -21,6 +21,7 @@ pub mod ipc;
 pub mod keyboard;
 pub mod power;
 pub mod profile;
+pub mod rapl;
 pub mod ratelimit;
 pub mod report;
 pub mod sysfs;

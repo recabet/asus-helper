@@ -31,6 +31,7 @@ use asus_helper_core::ipc::{
 use asus_helper_core::keyboard::{KbdRgb, Keyboard, LightingZones, RgbWrite};
 use asus_helper_core::power::{validate_charge_limit, PowerSupplies};
 use asus_helper_core::profile::{PlatformProfile, Profile};
+use asus_helper_core::rapl::{self, Rapl, CPU_FLOOR_W};
 use asus_helper_core::ratelimit::{Debounced, RateLimiter};
 use asus_helper_core::{hwmon, SysFs};
 use tracing::{debug, info, warn};
@@ -47,6 +48,9 @@ const AC_DEBOUNCE_SAMPLES: u32 = 2;
 /// written since the machine booted: one `name=value` per line, or just
 /// `name` for a limit that still has to be reset.
 const WRITTEN_LIMITS_FILE: &str = "limits_written";
+/// RAPL PL1/PL2 (microwatts) as found before asus-helper first changed them
+/// this boot.
+const RAPL_ORIGINAL_FILE: &str = "rapl_original";
 
 /// How the daemon is wired to its environment.
 #[derive(Debug, Clone)]
@@ -110,6 +114,8 @@ struct Hardware {
     keyboard: Option<Keyboard>,
     /// Recognised hardware without support (AniMe Matrix, Slash).
     accessories: Vec<Accessory>,
+    /// Intel RAPL, used for CPU limits below the firmware's minimum.
+    rapl: Option<Rapl>,
 }
 
 /// What the daemon has written and believes to be in force. Every thermal
@@ -241,6 +247,7 @@ impl Daemon {
             power: PowerSupplies::discover(&fs),
             keyboard: Keyboard::discover(&fs),
             accessories: devices::accessories(&fs),
+            rapl: Rapl::discover(&fs),
         };
         for accessory in &hw.accessories {
             info!("{accessory}");
@@ -766,12 +773,18 @@ impl Daemon {
                         continue;
                     }
                 };
-                if value != want {
+                // Below the firmware's minimum RAPL takes over (see
+                // `apply_rapl`): the firmware write of its minimum is expected.
+                let rapl_covers = want < value && self.limit_floor(name, value) <= want;
+                if value != want && !rapl_covers {
                     report.warnings.push(format!(
                         "{name}: {want} is outside the range currently allowed, using {value}"
                     ));
                 }
-                if self.applied.limits.get(*name) == Some(&value) {
+                // What counts as applied: the wanted value when RAPL enforces
+                // it, so that the state compares equal to the desired one.
+                let record = if rapl_covers { want } else { value };
+                if self.applied.limits.get(*name) == Some(&record) {
                     continue;
                 }
                 // Always write: after a resume or a power source change the
@@ -784,7 +797,7 @@ impl Daemon {
                             ));
                         }
                         debug!(%name, value, "power limit applied");
-                        self.applied.limits.insert((*name).clone(), value);
+                        self.applied.limits.insert((*name).clone(), record);
                         self.record_limit_write(name, value);
                     }
                     Err(e) if !fallback_tried && self.wants_curve_fallback(name, &e) => {
@@ -806,6 +819,107 @@ impl Daemon {
                 }
             }
             break;
+        }
+        self.apply_rapl(desired, report);
+    }
+
+    /// Validate a power limit, accepting CPU limits down to
+    /// [`CPU_FLOOR_W`] when RAPL can enforce them.
+    fn check_limit(&self, name: &str, value: i64) -> Result<()> {
+        if let Ok(AttrKind::Integer { min, max, .. }) = self.hw.attrs.kind_now(&self.fs, name) {
+            let floor = self.limit_floor(name, min);
+            if floor < min && (floor..min).contains(&value) && value <= max {
+                return Ok(());
+            }
+            if value < floor {
+                return Err(Error::invalid(format!(
+                    "{name} = {value} is outside the allowed range {floor}..{max}"
+                )));
+            }
+        }
+        self.hw.attrs.check(&self.fs, name, value)
+    }
+
+    /// The lowest value accepted for a power limit: the kernel's minimum,
+    /// or [`CPU_FLOOR_W`] for the CPU limits RAPL can take further down.
+    fn limit_floor(&self, name: &str, kernel_min: i64) -> i64 {
+        if self.hw.rapl.is_some() && rapl::constraint_for(name).is_some() {
+            kernel_min.min(CPU_FLOOR_W)
+        } else {
+            kernel_min
+        }
+    }
+
+    /// A wanted CPU limit below the firmware's current minimum, which only
+    /// RAPL can enforce.
+    fn rapl_target(&self, desired: &Applied, name: &str) -> Option<i64> {
+        self.hw.rapl.as_ref()?;
+        let want = *desired.limits.get(name)?;
+        match self.hw.attrs.kind_now(&self.fs, name).ok()? {
+            AttrKind::Integer { min, .. } if want < min => Some(want.max(CPU_FLOOR_W)),
+            _ => None,
+        }
+    }
+
+    fn rapl_original_path(&self) -> PathBuf {
+        self.opts.state_dir.join(RAPL_ORIGINAL_FILE)
+    }
+
+    /// RAPL limits from before asus-helper touched them this boot. Recorded
+    /// on first use, in the state directory (cleared at boot), so that a
+    /// restarted daemon does not take its own caps for the originals.
+    fn rapl_original(&self, rapl: &Rapl) -> Option<(i64, i64)> {
+        let path = self.rapl_original_path();
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let mut it = text.split_whitespace().filter_map(|v| v.parse().ok());
+            if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                return Some((a, b));
+            }
+        }
+        let original = rapl.read_uw(&self.fs)?;
+        let _ = std::fs::create_dir_all(&self.opts.state_dir);
+        if let Err(e) = std::fs::write(&path, format!("{} {}\n", original.0, original.1)) {
+            warn!("could not record the original RAPL limits: {e}");
+        }
+        Some(original)
+    }
+
+    /// Cap the CPU through RAPL where the wanted limit is below what the
+    /// firmware accepts, and hand RAPL back to its original values when no
+    /// such limit is wanted any more.
+    fn apply_rapl(&mut self, desired: &Applied, report: &mut Report) {
+        let Some(rapl) = self.hw.rapl.clone() else {
+            return;
+        };
+        let pl1 = self.rapl_target(desired, "ppt_pl1_spl");
+        let pl2 = self.rapl_target(desired, "ppt_pl2_sppt");
+        let have_record = self.rapl_original_path().exists();
+        if pl1.is_none() && pl2.is_none() && !have_record {
+            return; // never touched: leave RAPL alone
+        }
+        let Some((orig1, orig2)) = self.rapl_original(&rapl) else {
+            report
+                .errors
+                .push("the RAPL power limits could not be read".to_string());
+            return;
+        };
+        let w = |v: i64| v * 1_000_000;
+        let (want1, want2) = (pl1.map_or(orig1, w), pl2.map_or(orig2, w));
+        if rapl.read_uw(&self.fs) == Some((want1, want2)) {
+            return;
+        }
+        match rapl.write_uw(&self.fs, want1, want2) {
+            Ok(()) if pl1.is_none() && pl2.is_none() => {
+                info!("RAPL limits restored to their original values");
+            }
+            Ok(()) => info!(
+                pl1_w = want1 / 1_000_000,
+                pl2_w = want2 / 1_000_000,
+                "CPU capped through RAPL below the firmware minimum"
+            ),
+            Err(e) => report
+                .errors
+                .push(format!("could not set the RAPL CPU limits: {e}")),
         }
     }
 
@@ -1022,7 +1136,7 @@ impl Daemon {
             if !attr.is_power_limit() {
                 return Err(Error::invalid(format!("{name} is not a power limit")));
             }
-            self.hw.attrs.check(&self.fs, name, *value)?;
+            self.check_limit(name, *value)?;
         }
         let mut report = Report::default();
         if let Some(m) = self.config.mode_mut(&target) {
@@ -1955,16 +2069,28 @@ impl Daemon {
                     return None;
                 };
                 let (label, unit) = a.label();
+                let applied = self.applied.limits.get(&a.name).copied();
+                let wanted = self.config.active().limits.get(&a.name).copied();
+                // A limit below the firmware's minimum is in force through
+                // RAPL, while the kernel reports the minimum.
+                let current = match (attrs.read_opt(fs, &a.name), wanted) {
+                    (Some(_), Some(w)) if w < min && self.limit_floor(&a.name, min) <= w => Some(w),
+                    (kernel, _) => kernel,
+                };
                 Some(LimitInfo {
                     name: a.name.clone(),
                     label,
                     unit: unit.to_string(),
-                    min,
+                    min: if min < max {
+                        self.limit_floor(&a.name, min)
+                    } else {
+                        min
+                    },
                     max,
                     step,
                     default,
-                    current: attrs.read_opt(fs, &a.name),
-                    applied: self.applied.limits.get(&a.name).copied(),
+                    current,
+                    applied,
                     adjustable: min < max,
                 })
             })
