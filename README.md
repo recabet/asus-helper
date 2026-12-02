@@ -1,8 +1,8 @@
-# Kestrel
+# asus-helper
 
 Performance, fan, GPU and battery control for ASUS ROG laptops on Linux.
 
-Kestrel talks to the kernel's own ASUS interfaces (`asus-armoury`,
+asus-helper talks to the kernel's own ASUS interfaces (`asus-armoury`,
 `platform_profile`, the `asus_custom_fan_curve` hwmon device), and to the
 keyboard's USB lighting controller where there is one, and gives you:
 
@@ -21,13 +21,13 @@ It consists of three programs:
 
 | Program       | Runs as | Purpose                                                    |
 |---------------|---------|------------------------------------------------------------|
-| `kestreld`    | root    | Daemon. The only part that touches the hardware.           |
-| `kestrel`     | you     | Command line client.                                       |
-| `kestrel-gui` | you     | Control panel window, and a tray icon with `--tray`.       |
+| `asus-helperd`    | root    | Daemon. The only part that touches the hardware.           |
+| `asus-helper`     | you     | Command line client.                                       |
+| `asus-helper-gui` | you     | Control panel window, and a tray icon with `--tray`.       |
 
 ## Status
 
-Version 0.1. Kestrel was developed for a ROG Zephyrus G16 (GU605CR) on kernel
+Version 0.1. asus-helper was developed for a ROG Zephyrus G16 (GU605CR) on kernel
 7.x. Nothing is hardcoded for that model: attributes, ranges, fans and the GPU
 are discovered at run time, and anything the machine does not offer is simply
 left out. The automated tests run against a *simulated* machine that mimics
@@ -44,7 +44,7 @@ with GPU mode switching, and please read the GPU section before using Eco.
 - For the GPU temperature: the NVIDIA driver's `nvidia-smi`.
 - For the tray icon: a StatusNotifierItem host (Waybar, Noctalia, KDE, ...).
 
-Do not run Kestrel together with `asusd`/`asusctl` or `supergfxd`: they drive
+Do not run asus-helper together with `asusd`/`asusctl` or `supergfxd`: they drive
 the same hardware and the two would undo each other's settings.
 `power-profiles-daemon` is fine, see [Coexistence](#coexistence).
 
@@ -55,10 +55,10 @@ the same hardware and the two would undo each other's settings.
 ```
 
 This builds the release binaries as your user and then uses `sudo` to install
-them to `/usr/local/bin`, install `kestreld.service`, and enable and start
+them to `/usr/local/bin`, install `asus-helperd.service`, and enable and start
 the daemon. Members of the `wheel` group may control the daemon.
 
-To remove everything except your settings in `/etc/kestrel`:
+To remove everything except your settings in `/etc/asus-helper`:
 
 ```sh
 ./packaging/install.sh --uninstall
@@ -66,17 +66,17 @@ To remove everything except your settings in `/etc/kestrel`:
 
 ### Tray icon at login
 
-Start `kestrel-gui --tray` with your session. With Hyprland's Lua
+Start `asus-helper-gui --tray` with your session. With Hyprland's Lua
 configuration:
 
 ```lua
 hl.on("hyprland.start", function ()
-    hl.exec_cmd("kestrel-gui --tray")
+    hl.exec_cmd("asus-helper-gui --tray")
 end)
 ```
 
 On desktops that honour XDG autostart, copy
-`packaging/kestrel-tray.desktop` to `~/.config/autostart/` instead.
+`packaging/asus-helper-tray.desktop` to `~/.config/autostart/` instead.
 
 A left click on the icon opens the window (and closes it again); the menu
 switches performance and GPU mode. The icon is a small gauge whose colour and
@@ -84,16 +84,16 @@ needle follow the active mode.
 
 ### A key for switching modes
 
-`kestrel mode next` cycles through the modes, which makes it a good target
+`asus-helper mode next` cycles through the modes, which makes it a good target
 for the ROG/Armoury key or the fan key. With Hyprland:
 
 ```lua
-hl.bind("XF86Launch4", hl.dsp.exec_cmd("kestrel mode next"))
+hl.bind("XF86Launch4", hl.dsp.exec_cmd("asus-helper mode next"))
 ```
 
 Key names differ between models: run `wev`, press the key and use the `sym`
 it reports. Note that the kernel already handles the fan key (Fn+F5) itself by
-cycling the firmware profile; Kestrel notices that and follows, so on most
+cycling the firmware profile; asus-helper notices that and follows, so on most
 models that key works without any binding.
 
 ## Using it
@@ -101,31 +101,31 @@ models that key works without any binding.
 ### Command line
 
 ```sh
-kestrel status                 # overview; add --json for scripts
-kestrel mode set turbo         # silent | balanced | turbo | <custom mode>
-kestrel mode next
-kestrel mode list
-kestrel mode add Travel --base silent
-kestrel mode auto on --ac Turbo --battery Silent
+asus-helper status                 # overview; add --json for scripts
+asus-helper mode set turbo         # silent | balanced | turbo | <custom mode>
+asus-helper mode next
+asus-helper mode list
+asus-helper mode add Travel --base silent
+asus-helper mode auto on --ac Turbo --battery Silent
 
-kestrel gpu get
-kestrel gpu set eco            # eco | standard | ultimate | optimized
+asus-helper gpu get
+asus-helper gpu set eco            # eco | standard | ultimate | optimized
 
-kestrel limits get
-kestrel limits set --pl1 45 --pl2 60          # CPU sustained / boost, W
-kestrel limits set --tgp 90 --boost 15 --temp 80 --mode Turbo
-kestrel limits reset           # drop the mode's limits, write the defaults back
+asus-helper limits get
+asus-helper limits set --pl1 45 --pl2 60          # CPU sustained / boost, W
+asus-helper limits set --tgp 90 --boost 15 --temp 80 --mode Turbo
+asus-helper limits reset           # drop the mode's limits, write the defaults back
 
-kestrel fan show
-kestrel fan set --fan cpu --curve "30:0,40:5,50:10,60:20,70:35,80:55,90:70,100:100"
-kestrel fan default --fan cpu  # print the firmware's own curve
-kestrel fan reset              # hand the fans back to the firmware
+asus-helper fan show
+asus-helper fan set --fan cpu --curve "30:0,40:5,50:10,60:20,70:35,80:55,90:70,100:100"
+asus-helper fan default --fan cpu  # print the firmware's own curve
+asus-helper fan reset              # hand the fans back to the firmware
 
-kestrel battery limit 80
-kestrel battery full-charge    # charge to 100 % once
-kestrel kbd brightness 2
-kestrel kbd rgb --color ff4000 --mode breathe --speed slow
-kestrel overdrive on
+asus-helper battery limit 80
+asus-helper battery full-charge    # charge to 100 % once
+asus-helper kbd brightness 2
+asus-helper kbd rgb --color ff4000 --mode breathe --speed slow
+asus-helper overdrive on
 ```
 
 Every subcommand has `--help`. Commands that change something print what the
@@ -134,7 +134,7 @@ the daemon cannot be reached).
 
 ### Window
 
-`kestrel-gui` (also in the application launcher as *Kestrel*) has two pages:
+`asus-helper-gui` (also in the application launcher as *asus-helper*) has two pages:
 
 - **Overview**: live temperatures and fan speeds, performance mode, GPU mode,
   battery charge limit, keyboard and firmware switches.
@@ -144,7 +144,7 @@ the daemon cannot be reached).
   duty the curve gives for it. *Load firmware default* reads the firmware's
   own curve into the editor as a starting point.
 
-`kestrel-gui --tab tuning` opens the second page directly.
+`asus-helper-gui --tab tuning` opens the second page directly.
 
 ## How it behaves
 
@@ -153,7 +153,7 @@ the daemon cannot be reached).
 A mode is a firmware profile (`quiet`, `balanced` or `performance`) plus
 optional overrides. Applying a mode always happens in the same order:
 
-1. put power limits the mode does not set, but which Kestrel changed
+1. put power limits the mode does not set, but which asus-helper changed
    earlier, back to their defaults,
 2. set the firmware profile,
 3. wait a moment for the firmware to settle, then enable the custom fan
@@ -162,7 +162,7 @@ optional overrides. Applying a mode always happens in the same order:
 
 Every profile change switches custom fan curves off, and the firmware may
 drop overrides after resume from suspend and when the charger is plugged in
-or removed. Kestrel re-applies the active mode in all three cases, and also
+or removed. asus-helper re-applies the active mode in all three cases, and also
 when something else changes the profile (the fan key,
 `power-profiles-daemon`). Values that have not changed are not written
 again.
@@ -171,7 +171,7 @@ Modes without overrides leave everything to the firmware.
 
 ### Power limits
 
-`kestrel limits get` lists what the machine offers, with ranges. Ranges come
+`asus-helper limits get` lists what the machine offers, with ranges. Ranges come
 from the kernel and differ between AC and battery; a value is checked against
 the range that applies right now before it is written, and limits that are
 fixed in the current power state (GPU power on battery, for instance) are
@@ -180,26 +180,26 @@ skipped until they become adjustable again.
 Short names: `--pl1` is `ppt_pl1_spl`, `--pl2` is `ppt_pl2_sppt`, `--pl3` is
 `ppt_pl3_fppt`, `--tgp` is `nv_tgp`, `--boost` is `nv_dynamic_boost` and
 `--temp` is `nv_temp_target`. Anything else the kernel exposes can be set by
-name: `kestrel limits set --set ppt_platform_sppt=70`.
+name: `asus-helper limits set --set ppt_platform_sppt=70`.
 
 On some models (the GU605CR among them) the kernel only accepts CPU power
 limits while a custom fan curve is enabled. If a mode has limits but no
-curve of its own, Kestrel enables the firmware's default curve as a "custom"
+curve of its own, asus-helper enables the firmware's default curve as a "custom"
 curve for that purpose, which changes nothing about how the fans behave. The
 curve stays enabled for as long as the mode with the limits is active.
 
 A limit stays in force until another value is written: on the GU605CR
-neither a profile change nor re-applying the profile resets it. Kestrel
+neither a profile change nor re-applying the profile resets it. asus-helper
 therefore keeps track of the limits it has written since boot (in
-`/run/kestrel/limits_written`). When a mode no longer sets one of them,
-because you switched modes or ran `kestrel limits reset`, it writes the
-default the kernel reports for that limit (`default_value`). `kestrel limits
+`/run/asus-helper/limits_written`). When a mode no longer sets one of them,
+because you switched modes or ran `asus-helper limits reset`, it writes the
+default the kernel reports for that limit (`default_value`). `asus-helper limits
 reset` on the active mode goes one step further and also resets limits that
 something else changed. Limits without a usable default, or which are fixed
 in the current power state, are left alone and named in the answer; the
 latter are reset as soon as they can be.
 
-`kestrel limits get` and `kestrel status` show the value the kernel reports
+`asus-helper limits get` and `asus-helper status` show the value the kernel reports
 as being in force for the active mode, marked `custom` or `default`. Note
 that the kernel's default is one number per power source, not per profile;
 for the CPU limits it usually equals the maximum, which means "no extra
@@ -212,7 +212,7 @@ Temperatures must increase from point to point and the duty must not
 decrease. Below the first point the firmware's minimum applies; above the
 last point the last duty holds.
 
-Kestrel uses percent everywhere. The kernel's files use a 0-255 PWM scale; if
+asus-helper uses percent everywhere. The kernel's files use a 0-255 PWM scale; if
 you have such numbers, pass `--pwm` and they are converted.
 
 **Overheating guard.** A curve that gives the fan less than 40 % at 85 °C is
@@ -230,10 +230,10 @@ effect regardless, but do not rely on it for day-to-day cooling.
 | Ultimate  | Switches the display MUX so the panel is driven by the dGPU.    | After a reboot |
 | Optimized | Eco on battery, Standard on AC.                                 | On every power source change |
 
-Until you pick a mode, Kestrel leaves the GPU alone.
+Until you pick a mode, asus-helper leaves the GPU alone.
 
 **Eco and programs using the dGPU.** Cutting power to a GPU that is in use
-can hang the session, so Kestrel first checks which processes have the
+can hang the session, so asus-helper first checks which processes have the
 NVIDIA device files (or the dGPU's DRM nodes) open. If there are any, the
 switch is refused and they are listed; `--force` (or *Switch anyway* in the
 window) overrides this at your own risk. Your choice is remembered either
@@ -248,26 +248,26 @@ keep the compositor on the integrated GPU only. For Hyprland that is the
 wiki), set to the integrated GPU's card only. External displays that are
 wired to the dGPU will not work in that setup.
 
-Before powering the dGPU off, Kestrel removes it from the PCI bus so that no
+Before powering the dGPU off, asus-helper removes it from the PCI bus so that no
 driver is left talking to a device without power; switching back rescans the
 bus.
 
 **Ultimate.** Changing the MUX needs a reboot; until then the status shows
 "reboot required" and the mode that is really in effect. Changing your mind
 before rebooting cancels it. Going from Ultimate to Eco takes a reboot too,
-because the dGPU cannot be powered off while it drives the display; Kestrel
+because the dGPU cannot be powered off while it drives the display; asus-helper
 finishes the switch on the next boot.
 
 **GPU temperature.** It is read with `nvidia-smi`, only while the dGPU is
 already awake (the query would otherwise wake it up), only while a client is
-showing sensors, and in short bursts so that Kestrel's own polling does not
+showing sensors, and in short bursts so that asus-helper's own polling does not
 keep an idle GPU from going back to sleep. While the dGPU sleeps the display
 shows "asleep".
 
 ### Battery
 
-`kestrel battery limit 80` stops charging at 80 % (20-100). The limit is
-stored and re-applied at boot and after resume. `kestrel battery
+`asus-helper battery limit 80` stops charging at 80 % (20-100). The limit is
+stored and re-applied at boot and after resume. `asus-helper battery
 full-charge` lifts it once; the limit returns when the charger is unplugged
 or the daemon restarts.
 
@@ -289,26 +289,26 @@ RGB effect (`static`, `breathe`, `cycle`, `strobe`; speed `slow`, `normal`,
   the USB route always sends the controller's set and apply reports, so the
   flag changes nothing there.
 
-`kestrel status` tells which route is in use. The effect is sent again when
+`asus-helper status` tells which route is in use. The effect is sent again when
 the daemon starts and after resume, since the keyboard cannot be asked what
-it is showing. `kestrel kbd state` chooses whether the lighting is on during
+it is showing. `asus-helper kbd state` chooses whether the lighting is on during
 boot, while awake, while asleep and when shut down (WMI only).
 
 ### Coexistence
 
 - **power-profiles-daemon**, the kernel's fan key handling and anything else
-  that writes `platform_profile`: supported. Kestrel sees the new profile,
+  that writes `platform_profile`: supported. asus-helper sees the new profile,
   switches to the matching built-in mode and re-applies its overrides. Set
   `follow_external_profile = false` under `[settings]` to turn this off.
 - **asusctl / supergfxctl**: not supported side by side.
 - Brightness keys and other tools changing the keyboard backlight or charge
-  limit are noticed and shown; Kestrel does not fight over them.
+  limit are noticed and shown; asus-helper does not fight over them.
 
 ## Configuration
 
-The daemon keeps its state in `/etc/kestrel/config.toml` and rewrites the
+The daemon keeps its state in `/etc/asus-helper/config.toml` and rewrites the
 file whenever you change something. You can edit it by hand while the daemon
-is stopped (`sudo systemctl stop kestreld`). Values are validated again when
+is stopped (`sudo systemctl stop asus-helperd`). Values are validated again when
 it starts: anything invalid is reported in the journal and left out, and a
 file that cannot be parsed at all is kept as `config.toml.invalid` while the
 daemon starts with defaults.
@@ -361,31 +361,31 @@ forms are accepted.)
 
 ## Scripting
 
-`kestrel status --json` prints the complete state. `kestrel watch` prints one
+`asus-helper status --json` prints the complete state. `asus-helper watch` prints one
 JSON object per line whenever something changes (`--sensors` adds a reading
 every second), which is convenient for status bars:
 
 ```sh
-kestrel watch | jq --unbuffered -r 'select(.type == "status") | .status.mode.active'
+asus-helper watch | jq --unbuffered -r 'select(.type == "status") | .status.mode.active'
 ```
 
 The daemon's protocol is plain newline-delimited JSON on
-`/run/kestrel/kestrel.sock`:
+`/run/asus-helper/asus-helper.sock`:
 
 ```sh
-printf '{"id":1,"cmd":"set_mode","name":"Turbo"}\n' | socat - UNIX-CONNECT:/run/kestrel/kestrel.sock
+printf '{"id":1,"cmd":"set_mode","name":"Turbo"}\n' | socat - UNIX-CONNECT:/run/asus-helper/asus-helper.sock
 ```
 
-Requests are defined in `crates/kestrel-core/src/ipc.rs`.
+Requests are defined in `crates/asus-helper-core/src/ipc.rs`.
 
 ## Trying it without touching the hardware
 
 ```sh
 cargo build
-./target/debug/kestreld --simulate /tmp/kestrel-sim &
-export KESTREL_SOCKET=/tmp/kestrel-sim/kestrel.sock
-./target/debug/kestrel status
-./target/debug/kestrel-gui
+./target/debug/asus-helperd --simulate /tmp/asus-helper-sim &
+export ASUS_HELPER_SOCKET=/tmp/asus-helper-sim/asus-helper.sock
+./target/debug/asus-helper status
+./target/debug/asus-helper-gui
 ```
 
 `--simulate` needs no root. It creates a fake `/sys` tree in the given
@@ -396,33 +396,33 @@ and never touches the real one.
 
 ## Troubleshooting
 
-- **"cannot reach the Kestrel daemon"**: `systemctl status kestreld`; check
+- **"cannot reach the asus-helper daemon"**: `systemctl status asus-helperd`; check
   that you are in the `wheel` group (`id`), and log in again after being
   added.
-- **Logs**: `journalctl -u kestreld -b`. For more detail, add
-  `Environment=KESTREL_LOG=debug` to the unit (`systemctl edit kestreld`).
+- **Logs**: `journalctl -u asus-helperd -b`. For more detail, add
+  `Environment=ASUS_HELPER_LOG=debug` to the unit (`systemctl edit asus-helperd`).
 - **Power limits are refused (`EBUSY`)**: the kernel wants a fan curve to be
-  active first; Kestrel normally handles this itself. If the detection is
+  active first; asus-helper normally handles this itself. If the detection is
   wrong for your model, set `ppt_needs_fan_curve` under `[settings]`.
-- **Eco is refused**: see [GPU modes](#gpu-modes). `kestrel gpu get` lists
+- **Eco is refused**: see [GPU modes](#gpu-modes). `asus-helper gpu get` lists
   the programs in the way.
-- **The keyboard colour does not change**: `kestrel status` shows whether
+- **The keyboard colour does not change**: `asus-helper status` shows whether
   the lighting goes over USB or WMI, and the journal names the device at
   startup ("keyboard lighting: ..."). Check that the backlight is not off
-  (`kestrel kbd brightness 3`). A controller that refuses the reports it is
+  (`asus-helper kbd brightness 3`). A controller that refuses the reports it is
   sent is switched to the other report type automatically, with a line in
   the journal. One that accepts them and still ignores the effect cannot be
   told apart from a working one, so try the other report type by hand: stop
   the daemon, put `aura_transport = "output"` under `[keyboard]` in
-  `/etc/kestrel/config.toml`, and start it again.
+  `/etc/asus-helper/config.toml`, and start it again.
 
 ## Development
 
 ```
-crates/kestrel-core   hardware access behind a virtual /sys root, configuration, protocol types
-crates/kestreld       the daemon (state machine, socket server, logind watcher)
-crates/kestrel-cli    the `kestrel` command
-crates/kestrel-gui    window and tray
+crates/asus-helper-core   hardware access behind a virtual /sys root, configuration, protocol types
+crates/asus-helperd       the daemon (state machine, socket server, logind watcher)
+crates/asus-helper-cli    the `asus-helper` command
+crates/asus-helper-gui    window and tray
 packaging/            systemd unit, desktop entries, icon, install script
 ```
 
@@ -432,5 +432,5 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 No test touches the real `/sys`. The simulated machine lives in
-`crates/kestrel-core/src/fake.rs`; set `KESTREL_SYSFS_ROOT` to point any of
+`crates/asus-helper-core/src/fake.rs`; set `ASUS_HELPER_SYSFS_ROOT` to point any of
 the programs' hardware layer at another directory tree.

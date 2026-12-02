@@ -164,6 +164,55 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
+name = "asus-helper"
+version = "0.1.0"
+dependencies = [
+ "asus-helper-core",
+ "asus-helperd",
+ "clap",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "asus-helper-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "asus-helper-gui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "asus-helper-core",
+ "eframe",
+ "ksni",
+]
+
+[[package]]
+name = "asus-helperd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "asus-helper-core",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1414,55 +1463,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "kestrel"
-version = "0.1.0"
-dependencies = [
- "clap",
- "kestrel-core",
- "kestreld",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "kestrel-core"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "toml",
- "tracing",
-]
-
-[[package]]
-name = "kestrel-gui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eframe",
- "kestrel-core",
- "ksni",
-]
-
-[[package]]
-name = "kestreld"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "kestrel-core",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "zbus",
 ]
 
 [[package]]

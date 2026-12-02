@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kestrel-core", "crates/kestreld", "crates/kestrel-cli", "crates/kestrel-gui"]
+members = ["crates/asus-helper-core", "crates/asus-helperd", "crates/asus-helper-cli", "crates/asus-helper-gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,8 +8,8 @@ edition = "2021"
 rust-version = "1.95"
 
 [workspace.dependencies]
-kestrel-core = { path = "crates/kestrel-core" }
-kestreld = { path = "crates/kestreld" }
+asus-helper-core = { path = "crates/asus-helper-core" }
+asus-helperd = { path = "crates/asus-helperd" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build and install Kestrel.
+# Build and install asus-helper.
 #
 #   ./packaging/install.sh              build, install, enable and start the daemon
-#   ./packaging/install.sh --uninstall  remove everything except /etc/kestrel
+#   ./packaging/install.sh --uninstall  remove everything except /etc/asus-helper
 #
 # Run it as your normal user: it builds without root and asks sudo only for
 # the installation steps. Running the whole script with sudo works too; the
@@ -11,7 +11,7 @@ set -euo pipefail
 
 PREFIX=/usr/local
 UNIT_DIR=/etc/systemd/system
-BINARIES=(kestreld kestrel kestrel-gui)
+BINARIES=(asus-helperd asus-helper asus-helper-gui)
 
 cd "$(dirname "$(readlink -f "$0")")/.."
 
@@ -27,17 +27,17 @@ say() { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 
 uninstall() {
-    say "Stopping and removing the Kestrel daemon"
-    as_root systemctl disable --now kestreld.service 2>/dev/null || true
-    as_root rm -f "$UNIT_DIR/kestreld.service"
+    say "Stopping and removing the asus-helper daemon"
+    as_root systemctl disable --now asus-helperd.service 2>/dev/null || true
+    as_root rm -f "$UNIT_DIR/asus-helperd.service"
     as_root systemctl daemon-reload
     for bin in "${BINARIES[@]}"; do
         as_root rm -f "$PREFIX/bin/$bin"
     done
-    as_root rm -f "$PREFIX/share/applications/kestrel.desktop" \
-        "$PREFIX/share/icons/hicolor/scalable/apps/kestrel.svg"
-    as_root rm -rf "$PREFIX/share/doc/kestrel"
-    note "Kept /etc/kestrel (your modes and settings). Remove it by hand if you want."
+    as_root rm -f "$PREFIX/share/applications/asus-helper.desktop" \
+        "$PREFIX/share/icons/hicolor/scalable/apps/asus-helper.svg"
+    as_root rm -rf "$PREFIX/share/doc/asus-helper"
+    note "Kept /etc/asus-helper (your modes and settings). Remove it by hand if you want."
     note "The firmware keeps whatever was applied last until the next reboot."
 }
 
@@ -64,25 +64,25 @@ install_files() {
     for bin in "${BINARIES[@]}"; do
         as_root install -Dm755 "target/release/$bin" "$PREFIX/bin/$bin"
     done
-    as_root install -Dm644 packaging/kestrel.desktop "$PREFIX/share/applications/kestrel.desktop"
-    as_root install -Dm644 packaging/kestrel.svg "$PREFIX/share/icons/hicolor/scalable/apps/kestrel.svg"
-    as_root install -Dm644 README.md "$PREFIX/share/doc/kestrel/README.md"
-    as_root install -Dm644 packaging/kestrel-tray.desktop "$PREFIX/share/doc/kestrel/kestrel-tray.desktop"
-    as_root install -dm755 /etc/kestrel
-    as_root install -Dm644 packaging/kestreld.service "$UNIT_DIR/kestreld.service"
+    as_root install -Dm644 packaging/asus-helper.desktop "$PREFIX/share/applications/asus-helper.desktop"
+    as_root install -Dm644 packaging/asus-helper.svg "$PREFIX/share/icons/hicolor/scalable/apps/asus-helper.svg"
+    as_root install -Dm644 README.md "$PREFIX/share/doc/asus-helper/README.md"
+    as_root install -Dm644 packaging/asus-helper-tray.desktop "$PREFIX/share/doc/asus-helper/asus-helper-tray.desktop"
+    as_root install -dm755 /etc/asus-helper
+    as_root install -Dm644 packaging/asus-helperd.service "$UNIT_DIR/asus-helperd.service"
 }
 
 enable_service() {
-    say "Enabling and starting kestreld"
+    say "Enabling and starting asus-helperd"
     as_root systemctl daemon-reload
-    as_root systemctl enable kestreld.service
+    as_root systemctl enable asus-helperd.service
     # restart: also picks up a new binary when upgrading.
-    as_root systemctl restart kestreld.service
+    as_root systemctl restart asus-helperd.service
     sleep 1
-    if as_root systemctl is-active --quiet kestreld.service; then
-        note "kestreld is running."
+    if as_root systemctl is-active --quiet asus-helperd.service; then
+        note "asus-helperd is running."
     else
-        echo "error: kestreld did not start. Check: journalctl -u kestreld -b" >&2
+        echo "error: asus-helperd did not start. Check: journalctl -u asus-helperd -b" >&2
         exit 1
     fi
 }
@@ -95,27 +95,27 @@ check_environment() {
     else
         note "WARNING: $user is not in the wheel group and cannot talk to the daemon."
         note "         Add the user (sudo usermod -aG wheel $user) and log in again,"
-        note "         or change --group in $UNIT_DIR/kestreld.service."
+        note "         or change --group in $UNIT_DIR/asus-helperd.service."
     fi
     for unit in asusd.service supergfxd.service; do
         if systemctl is-active --quiet "$unit" 2>/dev/null; then
             note "WARNING: $unit is running. It controls the same hardware and will"
-            note "         fight with Kestrel; disable one of the two."
+            note "         fight with asus-helper; disable one of the two."
         fi
     done
     if systemctl is-active --quiet power-profiles-daemon.service 2>/dev/null; then
-        note "power-profiles-daemon is running; that is fine. Kestrel follows profile"
+        note "power-profiles-daemon is running; that is fine. asus-helper follows profile"
         note "changes made through it and re-applies its own limits and fan curves."
     fi
 }
 
 next_steps() {
     say "Done"
-    note "Try:       kestrel status"
-    note "Window:    kestrel-gui        (also in the application launcher)"
-    note "Tray:      kestrel-gui --tray (add it to your session autostart)"
-    note "Hotkey:    bind a key to 'kestrel mode next' (see README.md)"
-    note "Logs:      journalctl -u kestreld -b"
+    note "Try:       asus-helper status"
+    note "Window:    asus-helper-gui        (also in the application launcher)"
+    note "Tray:      asus-helper-gui --tray (add it to your session autostart)"
+    note "Hotkey:    bind a key to 'asus-helper mode next' (see README.md)"
+    note "Logs:      journalctl -u asus-helperd -b"
 }
 
 case "${1:-}" in

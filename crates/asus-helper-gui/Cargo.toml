@@ -1,0 +1,12 @@
+[package]
+name = "asus-helper-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "asus-helper graphical control panel and tray icon"
+
+[dependencies]
+asus-helper-core.workspace = true
+anyhow.workspace = true
+eframe.workspace = true
+ksni.workspace = true

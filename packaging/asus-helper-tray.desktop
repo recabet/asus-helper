@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=asus-helper tray icon
+Comment=Quick performance and GPU mode switching from the system tray
+Exec=asus-helper-gui --tray
+Icon=asus-helper
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

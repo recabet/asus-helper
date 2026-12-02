@@ -1,0 +1,19 @@
+[package]
+name = "asus-helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "asus-helper command line client"
+
+[[bin]]
+name = "asus-helper"
+path = "src/main.rs"
+
+[dependencies]
+asus-helper-core.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+asus-helperd.workspace = true
+tempfile.workspace = true

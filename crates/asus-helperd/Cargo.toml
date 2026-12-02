@@ -1,0 +1,27 @@
+[package]
+name = "asus-helperd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "asus-helper root daemon: owns every hardware write"
+
+[lib]
+name = "asus_helperd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "asus-helperd"
+path = "src/main.rs"
+
+[dependencies]
+asus-helper-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
