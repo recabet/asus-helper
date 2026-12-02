@@ -13,7 +13,7 @@ use asus_helper_core::attrs::{BOOT_SOUND, PANEL_OVERDRIVE};
 use asus_helper_core::fan::{Fan, FanCurve};
 use asus_helper_core::gpu::GpuMode;
 use asus_helper_core::ipc::{self, Client, ClientError, Request, Response, ServerMsg, Status};
-use asus_helper_core::keyboard::{Color, KbdRgb, KbdRgbState, RgbMode, RgbSpeed};
+use asus_helper_core::keyboard::{Color, KbdRgb, LightZone, PowerStates, RgbMode, RgbSpeed};
 use asus_helper_core::profile::Profile;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -64,6 +64,9 @@ enum Command {
     /// Keyboard backlight
     #[command(subcommand)]
     Kbd(KbdCmd),
+    /// Lighting zones (keyboard, logo, lightbar, lid, rear glow)
+    #[command(subcommand)]
+    Lighting(LightingCmd),
     /// Panel overdrive
     Overdrive { state: OnOff },
     /// POST boot sound
@@ -259,7 +262,7 @@ enum KbdCmd {
         #[arg(long)]
         save: bool,
     },
-    /// Choose when the lighting is on
+    /// Choose in which power states the keyboard lighting is on
     State {
         #[arg(long, value_name = "on|off")]
         boot: Option<OnOff>,
@@ -270,6 +273,51 @@ enum KbdCmd {
         #[arg(long, value_name = "on|off")]
         shutdown: Option<OnOff>,
     },
+}
+
+#[derive(Subcommand)]
+enum LightingCmd {
+    /// Show or set in which power states each lighting zone is on
+    ///
+    /// Without arguments the current settings are printed. `zones lightbar
+    /// off` switches a zone off altogether, `zones lightbar --sleep off`
+    /// changes one power state, and `zones all on --shutdown off` does both
+    /// for every zone. Which zones a machine has differs between models;
+    /// the lighting controller ignores the others.
+    Zones {
+        /// keyboard, logo, lightbar, lid, rear-glow or all
+        zone: Option<ZoneArg>,
+        /// Value for all four power states of the zone
+        #[arg(value_name = "on|off")]
+        state: Option<OnOff>,
+        #[arg(long, value_name = "on|off")]
+        boot: Option<OnOff>,
+        #[arg(long, value_name = "on|off")]
+        awake: Option<OnOff>,
+        #[arg(long, value_name = "on|off")]
+        sleep: Option<OnOff>,
+        #[arg(long, value_name = "on|off")]
+        shutdown: Option<OnOff>,
+    },
+}
+
+/// A lighting zone, or all of them.
+#[derive(Clone, Copy)]
+enum ZoneArg {
+    One(LightZone),
+    All,
+}
+
+impl std::str::FromStr for ZoneArg {
+    type Err = asus_helper_core::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.eq_ignore_ascii_case("all") {
+            Ok(ZoneArg::All)
+        } else {
+            s.parse().map(ZoneArg::One)
+        }
+    }
 }
 
 fn parse_assignment(s: &str) -> Result<(String, i64), String> {
@@ -552,23 +600,64 @@ fn execute(cli: Cli) -> Result<(), Failure> {
                 sleep,
                 shutdown,
             } => {
-                let last = s.status()?.keyboard.and_then(|k| k.rgb_state);
-                let base = last.unwrap_or(KbdRgbState {
-                    boot: true,
-                    awake: true,
-                    sleep: false,
-                    shutdown: false,
-                });
+                let base = s
+                    .status()?
+                    .keyboard
+                    .and_then(|k| k.rgb_state)
+                    .unwrap_or_default();
                 let pick = |arg: Option<OnOff>, old: bool| arg.map_or(old, OnOff::enabled);
-                let state = KbdRgbState {
+                let state = PowerStates {
                     boot: pick(boot, base.boot),
                     awake: pick(awake, base.awake),
                     sleep: pick(sleep, base.sleep),
                     shutdown: pick(shutdown, base.shutdown),
                 };
-                s.run(Request::SetKbdRgbState { state })?;
+                s.run(Request::SetKbdPowerStates { state })?;
             }
         },
+
+        Command::Lighting(LightingCmd::Zones {
+            zone,
+            state,
+            boot,
+            awake,
+            sleep,
+            shutdown,
+        }) => {
+            let keyboard = s.status()?.keyboard;
+            let Some(zone) = zone else {
+                print!("{}", render::lighting_zones(keyboard.as_ref()));
+                return Ok(());
+            };
+            if state.is_none() && [boot, awake, sleep, shutdown].iter().all(Option::is_none) {
+                return Err(Failure::Usage(
+                    "say what to change: on, off, or one of --boot, --awake, --sleep, --shutdown"
+                        .to_string(),
+                ));
+            }
+            // The hardware cannot be queried; start from what was last set.
+            let mut zones = keyboard.and_then(|k| k.zones).unwrap_or_default();
+            let targets = match zone {
+                ZoneArg::One(zone) => vec![zone],
+                ZoneArg::All => LightZone::ALL.to_vec(),
+            };
+            for zone in targets {
+                let states = zones.get_mut(zone);
+                if let Some(all) = state {
+                    *states = PowerStates::all(all.enabled());
+                }
+                let set = |target: &mut bool, arg: Option<OnOff>| {
+                    if let Some(value) = arg {
+                        *target = value.enabled();
+                    }
+                };
+                set(&mut states.boot, boot);
+                set(&mut states.awake, awake);
+                set(&mut states.sleep, sleep);
+                set(&mut states.shutdown, shutdown);
+            }
+            s.run(Request::SetLightingZones { zones })?;
+        }
 
         Command::Overdrive { state } => set_attr(s, PANEL_OVERDRIVE, state)?,
         Command::BootSound { state } => set_attr(s, BOOT_SOUND, state)?,

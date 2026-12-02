@@ -17,6 +17,7 @@
 //! effect      5d b3 zone mode R G B speed direction 00 R2 G2 B2
 //! set         5d b5
 //! apply       5d b4
+//! power       5d bd 01 keyboard+logo lightbar lid rear-glow
 //! ```
 //!
 //! Everything that decides which bytes go out is a pure function so that it
@@ -29,7 +30,7 @@ use std::os::fd::AsRawFd;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::keyboard::{KbdRgb, RgbSpeed};
+use crate::keyboard::{KbdRgb, LightingZones, PowerStates, RgbSpeed};
 use crate::sysfs::SysFs;
 
 pub const HIDRAW_CLASS: &str = "/sys/class/hidraw";
@@ -53,6 +54,7 @@ const CMD_EFFECT: u8 = 0xb3;
 const CMD_APPLY: u8 = 0xb4;
 const CMD_SET: u8 = 0xb5;
 const CMD_INIT: u8 = 0xb9;
+const CMD_POWER: u8 = 0xbd;
 /// Zone 0 addresses the whole keyboard.
 const ZONE_ALL: u8 = 0x00;
 
@@ -149,6 +151,49 @@ pub fn apply_packet() -> Packet {
 /// Everything needed to show an effect: effect, set, apply.
 pub fn effect_sequence(rgb: &KbdRgb) -> [Packet; 3] {
     [effect_packet(rgb), set_packet(), apply_packet()]
+}
+
+/// The four flag bytes of the power-state packet: which zone is lit in
+/// which power state. This is the layout of the controllers in 2021 and
+/// later laptops (USB IDs such as 0b05:19b6, 1a30, 18c6):
+///
+/// ```text
+///        bit  7        6        5        4        3        2        1        0
+/// byte 0      shutdown shutdown sleep    sleep    awake    awake    boot     boot
+///             keyboard logo     keyboard logo     keyboard logo     keyboard logo
+/// byte 1      -        -        -        shutdown sleep    awake    boot     -      lightbar
+/// byte 2      -        -        -        -        shutdown sleep    awake    boot   lid
+/// byte 3      -        -        -        -        shutdown sleep    awake    boot   rear glow
+/// ```
+pub fn power_flags(zones: &LightingZones) -> [u8; 4] {
+    /// Boot, awake, sleep and shutdown as one bit each, `step` bits apart.
+    fn bits(states: PowerStates, first: u8, step: u8) -> u8 {
+        [states.boot, states.awake, states.sleep, states.shutdown]
+            .into_iter()
+            .enumerate()
+            .filter(|(_, on)| *on)
+            .fold(0, |acc, (i, _)| acc | 1 << (first + step * i as u8))
+    }
+    [
+        bits(zones.logo, 0, 2) | bits(zones.keyboard, 1, 2),
+        bits(zones.lightbar, 1, 1),
+        bits(zones.lid, 0, 1),
+        bits(zones.rear_glow, 0, 1),
+    ]
+}
+
+/// The packet that sets in which power states each zone is lit.
+pub fn power_packet(zones: &LightingZones) -> Packet {
+    let [keyboard_logo, lightbar, lid, rear_glow] = power_flags(zones);
+    packet(&[
+        REPORT_ID,
+        CMD_POWER,
+        0x01,
+        keyboard_logo,
+        lightbar,
+        lid,
+        rear_glow,
+    ])
 }
 
 /// Zero-pad a packet to the report length of the device.
@@ -411,6 +456,21 @@ impl AuraDevice {
         }
         self.send(fs, transport, &effect_sequence(rgb))
     }
+
+    /// Set in which power states the lighting zones are on.
+    pub fn set_power(
+        &self,
+        fs: &SysFs,
+        preferred: Transport,
+        zones: &LightingZones,
+        handshake: bool,
+    ) -> Result<()> {
+        let transport = self.transport(preferred);
+        if handshake {
+            self.send(fs, transport, &handshake_packets())?;
+        }
+        self.send(fs, transport, &[power_packet(zones)])
+    }
 }
 
 /// `HIDIOCSFEATURE(len)`: `_IOC(_IOC_WRITE | _IOC_READ, 'H', 0x06, len)`.
@@ -561,6 +621,99 @@ mod tests {
             apply.to_vec(),
             unhex("5d b4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00")
         );
+    }
+
+    #[test]
+    fn every_zone_and_power_state_has_its_own_bit() {
+        use crate::keyboard::LightZone::{self, *};
+        // (zone, [boot, awake, sleep, shutdown] as (byte, mask))
+        let layout: [(LightZone, [(usize, u8); 4]); 5] = [
+            (Logo, [(0, 0x01), (0, 0x04), (0, 0x10), (0, 0x40)]),
+            (Keyboard, [(0, 0x02), (0, 0x08), (0, 0x20), (0, 0x80)]),
+            (Lightbar, [(1, 0x02), (1, 0x04), (1, 0x08), (1, 0x10)]),
+            (Lid, [(2, 0x01), (2, 0x02), (2, 0x04), (2, 0x08)]),
+            (RearGlow, [(3, 0x01), (3, 0x02), (3, 0x04), (3, 0x08)]),
+        ];
+        let dark = LightingZones {
+            keyboard: PowerStates::ALL_OFF,
+            logo: PowerStates::ALL_OFF,
+            lightbar: PowerStates::ALL_OFF,
+            lid: PowerStates::ALL_OFF,
+            rear_glow: PowerStates::ALL_OFF,
+        };
+        assert_eq!(power_flags(&dark), [0, 0, 0, 0]);
+        for (zone, bits) in layout {
+            for (state, (byte, mask)) in bits.into_iter().enumerate() {
+                let mut zones = dark;
+                let states = zones.get_mut(zone);
+                match state {
+                    0 => states.boot = true,
+                    1 => states.awake = true,
+                    2 => states.sleep = true,
+                    _ => states.shutdown = true,
+                }
+                let mut expected = [0u8; 4];
+                expected[byte] = mask;
+                assert_eq!(power_flags(&zones), expected, "{zone} state {state}");
+            }
+        }
+    }
+
+    #[test]
+    fn power_packets_match_the_expected_bytes() {
+        let head = |zones: &LightingZones| hex(&power_packet(zones)[..7]);
+        let all = |states| LightingZones {
+            keyboard: states,
+            logo: states,
+            lightbar: states,
+            lid: states,
+            rear_glow: states,
+        };
+        assert_eq!(head(&all(PowerStates::ALL_OFF)), "5dbd0100000000");
+        assert_eq!(head(&all(PowerStates::ALL_ON)), "5dbd01ff1e0f0f");
+        // The default: on during boot and while awake.
+        let default = LightingZones::default();
+        assert_eq!(head(&default), "5dbd010f060303");
+        // The lightbar alone: off, on while awake only, always on.
+        let bar = |lightbar| LightingZones {
+            lightbar,
+            ..default
+        };
+        assert_eq!(head(&bar(PowerStates::ALL_OFF)), "5dbd010f000303");
+        let awake_only = PowerStates {
+            awake: true,
+            ..PowerStates::ALL_OFF
+        };
+        assert_eq!(head(&bar(awake_only)), "5dbd010f040303");
+        assert_eq!(head(&bar(PowerStates::ALL_ON)), "5dbd010f1e0303");
+        // Nothing follows the flags.
+        assert!(power_packet(&default)[7..].iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn power_states_go_out_as_one_padded_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = FakeMachine::create(dir.path()).unwrap();
+        let fs = machine.fs();
+        let device = AuraDevice::discover(&fs).unwrap();
+        let zones = LightingZones {
+            lightbar: PowerStates::ALL_OFF,
+            ..LightingZones::default()
+        };
+        device
+            .set_power(&fs, Transport::Feature, &zones, false)
+            .unwrap();
+        let reports = machine.aura_reports();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].len(), 128);
+        assert_eq!(reports[0][..7], [0x5d, 0xbd, 0x01, 0x0f, 0x00, 0x03, 0x03]);
+        assert!(reports[0][7..].iter().all(|b| *b == 0));
+        // With the handshake when the controller has not been greeted yet.
+        machine.clear_aura_log();
+        device
+            .set_power(&fs, Transport::Feature, &zones, true)
+            .unwrap();
+        assert_eq!(machine.aura_reports().len(), 4);
     }
 
     #[test]

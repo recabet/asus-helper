@@ -202,16 +202,41 @@ impl KbdRgb {
     }
 }
 
-/// In which power states the keyboard lighting stays on.
+/// In which power states a lighting zone stays on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KbdRgbState {
+#[serde(default)]
+pub struct PowerStates {
     pub boot: bool,
     pub awake: bool,
     pub sleep: bool,
     pub shutdown: bool,
 }
 
-impl KbdRgbState {
+impl Default for PowerStates {
+    /// Lit while the machine is in use, dark while it sleeps or is off.
+    fn default() -> Self {
+        Self {
+            boot: true,
+            awake: true,
+            sleep: false,
+            shutdown: false,
+        }
+    }
+}
+
+impl PowerStates {
+    pub const ALL_ON: PowerStates = PowerStates::all(true);
+    pub const ALL_OFF: PowerStates = PowerStates::all(false);
+
+    pub const fn all(on: bool) -> Self {
+        Self {
+            boot: on,
+            awake: on,
+            sleep: on,
+            shutdown: on,
+        }
+    }
+
     /// The line written to `kbd_rgb_state` (always with the save flag, which
     /// is how the firmware expects power-state flags to be set).
     pub fn command(&self) -> String {
@@ -222,6 +247,106 @@ impl KbdRgbState {
             u8::from(self.sleep),
             u8::from(self.shutdown)
         )
+    }
+}
+
+/// A group of LEDs that a USB lighting controller switches on and off per
+/// power state. Which of them a machine has differs between models; the
+/// controller ignores flags for zones that do not exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightZone {
+    Keyboard,
+    Logo,
+    Lightbar,
+    Lid,
+    RearGlow,
+}
+
+impl LightZone {
+    pub const ALL: [LightZone; 5] = [
+        LightZone::Keyboard,
+        LightZone::Logo,
+        LightZone::Lightbar,
+        LightZone::Lid,
+        LightZone::RearGlow,
+    ];
+
+    /// Name used in the configuration and on the command line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LightZone::Keyboard => "keyboard",
+            LightZone::Logo => "logo",
+            LightZone::Lightbar => "lightbar",
+            LightZone::Lid => "lid",
+            LightZone::RearGlow => "rear-glow",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LightZone::Keyboard => "Keyboard",
+            LightZone::Logo => "Logo",
+            LightZone::Lightbar => "Lightbar",
+            LightZone::Lid => "Lid",
+            LightZone::RearGlow => "Rear glow",
+        }
+    }
+}
+
+impl fmt::Display for LightZone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for LightZone {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "keyboard" | "kbd" | "keys" => Ok(LightZone::Keyboard),
+            "logo" => Ok(LightZone::Logo),
+            "lightbar" | "bar" => Ok(LightZone::Lightbar),
+            "lid" => Ok(LightZone::Lid),
+            "rear-glow" | "rearglow" | "rear" => Ok(LightZone::RearGlow),
+            other => Err(Error::invalid(format!(
+                "unknown lighting zone {other:?} (expected keyboard, logo, lightbar, lid or rear-glow)"
+            ))),
+        }
+    }
+}
+
+/// The power states of every lighting zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightingZones {
+    pub keyboard: PowerStates,
+    pub logo: PowerStates,
+    pub lightbar: PowerStates,
+    pub lid: PowerStates,
+    pub rear_glow: PowerStates,
+}
+
+impl LightingZones {
+    pub fn get(&self, zone: LightZone) -> PowerStates {
+        match zone {
+            LightZone::Keyboard => self.keyboard,
+            LightZone::Logo => self.logo,
+            LightZone::Lightbar => self.lightbar,
+            LightZone::Lid => self.lid,
+            LightZone::RearGlow => self.rear_glow,
+        }
+    }
+
+    pub fn get_mut(&mut self, zone: LightZone) -> &mut PowerStates {
+        match zone {
+            LightZone::Keyboard => &mut self.keyboard,
+            LightZone::Logo => &mut self.logo,
+            LightZone::Lightbar => &mut self.lightbar,
+            LightZone::Lid => &mut self.lid,
+            LightZone::RearGlow => &mut self.rear_glow,
+        }
     }
 }
 
@@ -314,11 +439,27 @@ impl Keyboard {
         }
     }
 
-    pub fn set_rgb_state(&self, fs: &SysFs, state: &KbdRgbState) -> Result<()> {
-        if !self.has_rgb_state {
-            return Err(Error::Unsupported("keyboard RGB power states".into()));
+    /// The lighting can be switched per power state, one way or the other.
+    pub fn supports_power_states(&self) -> bool {
+        self.aura.is_some() || self.has_rgb_state
+    }
+
+    /// Zones other than the keyboard can be switched as well (USB only).
+    pub fn supports_zones(&self) -> bool {
+        self.aura.is_some()
+    }
+
+    /// Tell the hardware in which power states the lighting is on. A USB
+    /// controller takes all zones; over WMI only the keyboard's flags exist.
+    pub fn set_power_states(&self, fs: &SysFs, zones: &LightingZones, how: RgbWrite) -> Result<()> {
+        match (&self.aura, self.has_rgb_state) {
+            (Some(aura), _) => aura.set_power(fs, how.transport, zones, how.handshake),
+            (None, true) => fs.write(
+                &format!("{KBD_LED}/kbd_rgb_state"),
+                &zones.keyboard.command(),
+            ),
+            (None, false) => Err(Error::Unsupported("lighting power states".into())),
         }
-        fs.write(&format!("{KBD_LED}/kbd_rgb_state"), &state.command())
     }
 }
 
@@ -347,7 +488,7 @@ mod tests {
         };
         assert_eq!(rgb.command(false), "0 10 255 0 16 2");
         assert_eq!(rgb.command(true), "1 10 255 0 16 2");
-        let state = KbdRgbState {
+        let state = PowerStates {
             boot: true,
             awake: true,
             sleep: false,

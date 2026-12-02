@@ -361,6 +361,64 @@ fn gpu_commands() {
 }
 
 #[test]
+fn lighting_zones() {
+    let bench = Bench::new();
+    let shown = bench.ok(&["lighting", "zones"]);
+    assert!(shown.contains("Nothing has been set yet"), "{shown}");
+    for zone in ["keyboard", "logo", "lightbar", "lid", "rear-glow"] {
+        assert!(shown.contains(zone), "{shown}");
+    }
+
+    // The lightbar off in every power state.
+    let out = bench.ok(&["lighting", "zones", "lightbar", "off"]);
+    assert!(out.contains("Lighting zones updated"), "{out}");
+    let reports = bench.machine.aura_reports();
+    // Handshake first, then the single power-state report.
+    assert_eq!(reports.len(), 4);
+    assert_eq!(
+        &reports[3][..7],
+        &[0x5d, 0xbd, 0x01, 0x0f, 0x00, 0x03, 0x03]
+    );
+    assert!(reports[3][7..].iter().all(|b| *b == 0));
+
+    // One power state of one zone; the rest is kept.
+    bench.machine.clear_aura_log();
+    bench.ok(&["lighting", "zones", "lightbar", "--awake", "on"]);
+    let reports = bench.machine.aura_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        &reports[0][..7],
+        &[0x5d, 0xbd, 0x01, 0x0f, 0x04, 0x03, 0x03]
+    );
+
+    // Everything on except when shut down.
+    bench.machine.clear_aura_log();
+    bench.ok(&["lighting", "zones", "all", "on", "--shutdown", "off"]);
+    let reports = bench.machine.aura_reports();
+    assert_eq!(
+        &reports[0][..7],
+        &[0x5d, 0xbd, 0x01, 0x3f, 0x0e, 0x07, 0x07]
+    );
+
+    let shown = bench.ok(&["lighting", "zones"]);
+    assert!(!shown.contains("Nothing has been set yet"), "{shown}");
+    let lightbar = shown.lines().find(|l| l.starts_with("lightbar")).unwrap();
+    assert_eq!(
+        lightbar.split_whitespace().collect::<Vec<_>>(),
+        ["lightbar", "on", "on", "on", "off"]
+    );
+    let saved =
+        std::fs::read_to_string(bench.dir.path().join("etc/asus-helper/config.toml")).unwrap();
+    assert!(saved.contains("[keyboard.zones.lightbar]"), "{saved}");
+
+    let (code, err) = bench.fail(&["lighting", "zones", "lightbar"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("say what to change"), "{err}");
+    let (code, _) = bench.fail(&["lighting", "zones", "tail-lights", "on"]);
+    assert_eq!(code, 2);
+}
+
+#[test]
 fn battery_keyboard_and_switches() {
     let bench = Bench::new();
     bench.ok(&["battery", "limit", "80"]);
@@ -415,8 +473,18 @@ fn battery_keyboard_and_switches() {
         &reports[3][..8],
         &[0x5d, 0xb3, 0x00, 0x01, 0xff, 0x80, 0x00, 0xf5]
     );
+    // Power states go to the USB controller too: keyboard on while awake
+    // and asleep (bits 3 and 5 of the first flag byte), the other zones at
+    // their defaults.
+    bench.machine.clear_aura_log();
     bench.ok(&["kbd", "state", "--sleep", "on", "--boot", "off"]);
-    assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_state")), "1 0 1 1 0");
+    assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_state")), "");
+    let reports = bench.machine.aura_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        &reports[0][..7],
+        &[0x5d, 0xbd, 0x01, 0x2d, 0x06, 0x03, 0x03]
+    );
     let status = bench.ok(&["status"]);
     assert!(status.contains("Breathe #ff8000"), "{status}");
     assert!(

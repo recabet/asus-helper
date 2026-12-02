@@ -16,7 +16,7 @@ use crate::aura::Transport;
 use crate::error::{Error, Result};
 use crate::fan::{Fan, FanCurve};
 use crate::gpu::GpuMode;
-use crate::keyboard::{KbdRgb, KbdRgbState};
+use crate::keyboard::{KbdRgb, LightingZones, PowerStates};
 use crate::power::validate_charge_limit;
 use crate::profile::Profile;
 
@@ -122,8 +122,14 @@ pub struct KeyboardConfig {
     /// back from the hardware).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rgb: Option<KbdRgb>,
+    /// In which power states each lighting zone is on; re-applied like the
+    /// effect. WMI keyboards only use the `keyboard` entry.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rgb_state: Option<KbdRgbState>,
+    pub zones: Option<LightingZones>,
+    /// The keyboard's power states as stored before lighting zones existed.
+    /// Only read; `normalize` folds it into `zones`.
+    #[serde(rename = "rgb_state", skip_serializing)]
+    pub legacy_rgb_state: Option<PowerStates>,
     /// Report type used to talk to a USB lighting controller: `"feature"`
     /// (the default) or `"output"`.
     #[serde(skip_serializing_if = "is_default_transport")]
@@ -278,6 +284,13 @@ impl Config {
     /// Returns a description of everything that had to be corrected.
     pub fn normalize(&mut self) -> Vec<String> {
         let mut notes = Vec::new();
+
+        if let Some(keyboard) = self.keyboard.legacy_rgb_state.take() {
+            self.keyboard.zones.get_or_insert(LightingZones {
+                keyboard,
+                ..LightingZones::default()
+            });
+        }
 
         // Built-in modes always exist, first, with their fixed profile.
         let mut modes: Vec<ModeConfig> = Vec::with_capacity(self.modes.len() + 3);
@@ -446,11 +459,13 @@ mod tests {
             color: Color::new(255, 64, 0),
             speed: RgbSpeed::Fast,
         });
-        c.keyboard.rgb_state = Some(KbdRgbState {
-            boot: true,
-            awake: true,
-            sleep: false,
-            shutdown: false,
+        c.keyboard.zones = Some(LightingZones {
+            lightbar: PowerStates::ALL_OFF,
+            lid: PowerStates {
+                sleep: true,
+                ..PowerStates::default()
+            },
+            ..LightingZones::default()
         });
         c.settings.ppt_needs_fan_curve = Some(true);
         let turbo = c.mode_mut("turbo").unwrap();
@@ -632,6 +647,36 @@ base = "balanced"
         assert_eq!(c.battery_limit, None);
         assert_eq!(c.settings.settle_ms, MIN_SETTLE_MS);
         assert_eq!(notes.len(), 8, "{notes:#?}");
+    }
+
+    #[test]
+    fn keyboard_power_states_from_older_files_become_a_zone() {
+        let text =
+            "[keyboard.rgb_state]\nboot = false\nawake = true\nsleep = true\nshutdown = false\n";
+        let (config, notes) = Config::from_toml(text).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let zones = config.keyboard.zones.unwrap();
+        assert_eq!(
+            zones.keyboard,
+            PowerStates {
+                boot: false,
+                awake: true,
+                sleep: true,
+                shutdown: false
+            }
+        );
+        assert_eq!(zones.lightbar, PowerStates::default());
+        // Written back in the new form only.
+        let saved = config.to_toml().unwrap();
+        assert!(saved.contains("[keyboard.zones.keyboard]"), "{saved}");
+        assert!(!saved.contains("rgb_state"), "{saved}");
+        assert_eq!(Config::from_toml(&saved).unwrap().0, config);
+
+        // Zones may be given partially; the rest keeps its default.
+        let (config, _) = Config::from_toml("[keyboard.zones.lightbar]\nawake = false\n").unwrap();
+        let zones = config.keyboard.zones.unwrap();
+        assert!(!zones.lightbar.awake && zones.lightbar.boot);
+        assert_eq!(zones.keyboard, PowerStates::default());
     }
 
     #[test]

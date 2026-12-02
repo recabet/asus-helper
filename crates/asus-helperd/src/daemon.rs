@@ -25,7 +25,7 @@ use asus_helper_core::ipc::{
     BatteryStatus, DgpuStatus, FanStatus, GpuStatus, KeyboardStatus, LimitInfo, ModeStatus,
     Request, Response, Sensors, Status, ToggleInfo,
 };
-use asus_helper_core::keyboard::{KbdRgb, Keyboard, RgbWrite};
+use asus_helper_core::keyboard::{KbdRgb, Keyboard, LightingZones, RgbWrite};
 use asus_helper_core::power::{validate_charge_limit, PowerSupplies};
 use asus_helper_core::profile::{PlatformProfile, Profile};
 use asus_helper_core::ratelimit::{Debounced, RateLimiter};
@@ -1560,6 +1560,22 @@ impl Daemon {
 
     /// Send an effect to the keyboard through whichever backend it uses.
     fn set_kbd_rgb(&mut self, kbd: &Keyboard, rgb: &KbdRgb, save: bool) -> Result<()> {
+        self.lighting_write(kbd, save, |fs, how| kbd.set_rgb(fs, rgb, how))
+    }
+
+    /// Tell the lighting hardware in which power states each zone is on.
+    fn set_lighting_zones(&mut self, kbd: &Keyboard, zones: &LightingZones) -> Result<()> {
+        self.lighting_write(kbd, true, |fs, how| kbd.set_power_states(fs, zones, how))
+    }
+
+    /// Run one lighting write. For a USB controller this takes care of the
+    /// handshake and of falling back to the other report type.
+    fn lighting_write(
+        &mut self,
+        kbd: &Keyboard,
+        save: bool,
+        write: impl Fn(&SysFs, RgbWrite) -> Result<()>,
+    ) -> Result<()> {
         let preferred = self
             .aura_fallback
             .unwrap_or(self.config.keyboard.aura_transport);
@@ -1568,7 +1584,7 @@ impl Daemon {
             transport: preferred,
             handshake: !self.aura_ready,
         };
-        let mut result = kbd.set_rgb(&self.fs, rgb, how);
+        let mut result = write(&self.fs, how);
         let Some(aura) = &kbd.aura else {
             return result;
         };
@@ -1583,7 +1599,7 @@ impl Daemon {
                     transport: other,
                     handshake: true,
                 };
-                if kbd.set_rgb(&self.fs, rgb, again).is_ok() {
+                if write(&self.fs, again).is_ok() {
                     warn!(
                         "the keyboard lighting controller refused {} reports ({first}); \
                          {} reports work and are used from now on",
@@ -1596,7 +1612,7 @@ impl Daemon {
             }
         }
         // After a failure the controller's state is unknown: greet it again
-        // before the next effect.
+        // before the next write.
         self.aura_ready = result.is_ok();
         result
     }
@@ -1612,15 +1628,26 @@ impl Daemon {
                 }
             }
         }
-        if let Some(state) = &self.config.keyboard.rgb_state {
-            if kbd.has_rgb_state {
-                if let Err(e) = kbd.set_rgb_state(&self.fs, state) {
-                    report
-                        .warnings
-                        .push(format!("keyboard lighting states: {e}"));
+        if let Some(zones) = self.config.keyboard.zones {
+            if kbd.supports_power_states() {
+                if let Err(e) = self.set_lighting_zones(&kbd, &zones) {
+                    report.warnings.push(format!("lighting power states: {e}"));
                 }
             }
         }
+    }
+
+    /// Store and apply the power states of the lighting zones.
+    fn update_lighting_zones(&mut self, zones: LightingZones, message: &str) -> Outcome {
+        let kbd = self.keyboard()?.clone();
+        self.limiter.wait("kbd", KBD_MIN_INTERVAL);
+        self.set_lighting_zones(&kbd, &zones)?;
+        let mut report = Report::default();
+        if self.config.keyboard.zones != Some(zones) {
+            self.config.keyboard.zones = Some(zones);
+            self.save_config(&mut report);
+        }
+        Ok((Some(message.to_string()), report))
     }
 
     fn set_battery_limit(&mut self, percent: u8) -> Outcome {
@@ -1770,15 +1797,22 @@ impl Daemon {
                 }
                 Ok((Some("Keyboard lighting updated".to_string()), report))
             }),
-            Request::SetKbdRgbState { state } => self.keyboard().cloned().and_then(|kbd| {
-                kbd.set_rgb_state(&self.fs, state)?;
-                let mut report = Report::default();
-                if self.config.keyboard.rgb_state != Some(*state) {
-                    self.config.keyboard.rgb_state = Some(*state);
-                    self.save_config(&mut report);
+            Request::SetKbdPowerStates { state } => {
+                let zones = LightingZones {
+                    keyboard: *state,
+                    ..self.config.keyboard.zones.unwrap_or_default()
+                };
+                self.update_lighting_zones(zones, "Keyboard lighting states updated")
+            }
+            Request::SetLightingZones { zones } => {
+                if self.keyboard().is_ok_and(|kbd| !kbd.supports_zones()) {
+                    Err(Error::Unsupported(
+                        "lighting zones (they need a USB lighting controller)".into(),
+                    ))
+                } else {
+                    self.update_lighting_zones(*zones, "Lighting zones updated")
                 }
-                Ok((Some("Keyboard lighting states updated".to_string()), report))
-            }),
+            }
             Request::SetAttr { name, value } => self.set_attr(name, *value),
         };
         match outcome {
@@ -1967,9 +2001,11 @@ impl Daemon {
             rgb_supported: k.rgb_backend().is_some(),
             rgb_backend: k.rgb_backend(),
             rgb_device: k.aura.as_ref().map(|a| a.describe()),
-            rgb_state_supported: k.has_rgb_state,
+            rgb_state_supported: k.supports_power_states(),
+            zones_supported: k.supports_zones(),
             rgb: self.config.keyboard.rgb,
-            rgb_state: self.config.keyboard.rgb_state,
+            rgb_state: self.config.keyboard.zones.map(|z| z.keyboard),
+            zones: self.config.keyboard.zones,
         });
 
         let toggles = USER_TOGGLES

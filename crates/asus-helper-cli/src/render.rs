@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use asus_helper_core::config::ModeConfig;
 use asus_helper_core::fan::Fan;
-use asus_helper_core::ipc::{GpuStatus, LimitInfo, Sensors, Status};
-use asus_helper_core::keyboard::RgbBackend;
+use asus_helper_core::ipc::{GpuStatus, KeyboardStatus, LimitInfo, Sensors, Status};
+use asus_helper_core::keyboard::{LightZone, RgbBackend};
 
 const LABEL_WIDTH: usize = 10;
 
@@ -273,6 +273,41 @@ pub fn battery(status: &Status) -> String {
         parts.push(format!("back to {configured} % after unplugging"));
     }
     format!("{}\n", parts.join(", "))
+}
+
+/// In which power states each lighting zone is on.
+pub fn lighting_zones(keyboard: Option<&KeyboardStatus>) -> String {
+    let Some(keyboard) = keyboard.filter(|k| k.rgb_state_supported) else {
+        return "This machine has no lighting that can be switched per power state\n".into();
+    };
+    let mut out = String::new();
+    let zones = keyboard.zones.unwrap_or_default();
+    out.push_str("Zone       Boot  Awake  Sleep  Shutdown\n");
+    for zone in LightZone::ALL {
+        if zone != LightZone::Keyboard && !keyboard.zones_supported {
+            continue;
+        }
+        let states = zones.get(zone);
+        let _ = writeln!(
+            out,
+            "{:<10} {:<5} {:<6} {:<6} {}",
+            zone.as_str(),
+            on_off(states.boot),
+            on_off(states.awake),
+            on_off(states.sleep),
+            on_off(states.shutdown)
+        );
+    }
+    if keyboard.zones.is_none() {
+        out.push_str(
+            "\nNothing has been set yet: the lighting controller keeps what it was last told,\n\
+             and the values above are what a first change starts from.\n",
+        );
+    }
+    if keyboard.zones_supported {
+        out.push_str("\nZones this model does not have are ignored by its lighting controller.\n");
+    }
+    out
 }
 
 pub fn sensors(sensors: &Sensors, has_gpu: bool) -> Vec<String> {

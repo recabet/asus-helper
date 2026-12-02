@@ -6,7 +6,7 @@ use asus_helper_core::aura::Transport;
 use asus_helper_core::error::ErrorKind;
 use asus_helper_core::fan::Fan;
 use asus_helper_core::ipc::Request;
-use asus_helper_core::keyboard::{KbdRgb, RgbBackend};
+use asus_helper_core::keyboard::{KbdRgb, LightingZones, RgbBackend};
 use asus_helper_core::SysFs;
 use asus_helperd::{Daemon, Options};
 use common::*;
@@ -271,6 +271,57 @@ fn the_report_type_for_the_lighting_controller_is_configurable() {
 }
 
 #[test]
+fn lighting_zones_go_to_the_usb_controller_and_are_restored() {
+    let mut rig = Rig::started();
+    let status = rig.daemon.status(false).keyboard.unwrap();
+    assert!(status.zones_supported && status.rgb_state_supported);
+    assert_eq!(status.zones, None);
+
+    let zones: LightingZones = serde_json::from_str(
+        r#"{"lightbar":{"boot":false,"awake":false,"sleep":false,"shutdown":false}}"#,
+    )
+    .unwrap();
+    let r = rig.ok(Request::SetLightingZones { zones });
+    assert_eq!(r.message.as_deref(), Some("Lighting zones updated"));
+    let log = rig.machine.aura_log();
+    assert_eq!(log.len(), 4, "handshake and one report: {log:?}");
+    assert_eq!(log[3], feature("5d bd 01 0f 00 03 03"));
+    assert!(rig.writes().is_empty(), "nothing goes through sysfs");
+    assert_eq!(
+        rig.daemon.status(false).keyboard.unwrap().zones,
+        Some(zones)
+    );
+
+    // The keyboard's own switch changes one zone and keeps the others.
+    rig.machine.clear_aura_log();
+    rig.ok(Request::SetKbdPowerStates {
+        state: serde_json::from_str(r#"{"boot":true,"awake":true,"sleep":true,"shutdown":true}"#)
+            .unwrap(),
+    });
+    assert_eq!(
+        rig.machine.aura_log(),
+        vec![feature("5d bd 01 af 00 03 03")]
+    );
+    let kbd = rig.daemon.status(false).keyboard.unwrap();
+    assert!(kbd.rgb_state.unwrap().shutdown);
+    assert!(!kbd.zones.unwrap().lightbar.awake);
+
+    // After a restart and after resume the controller is told again.
+    rig.restart();
+    rig.machine.clear_aura_log();
+    rig.daemon.startup();
+    let log = rig.machine.aura_log();
+    assert_eq!(log.last(), Some(&feature("5d bd 01 af 00 03 03")));
+    assert_eq!(log[0], feature(HANDSHAKE[0]));
+    rig.machine.clear_aura_log();
+    rig.daemon.on_resume();
+    assert_eq!(
+        rig.machine.aura_log().last(),
+        Some(&feature("5d bd 01 af 00 03 03"))
+    );
+}
+
+#[test]
 fn keyboards_without_a_usb_controller_use_the_wmi_attribute() {
     let mut rig = Rig::new();
     rig.machine.remove_aura();
@@ -289,11 +340,18 @@ fn keyboards_without_a_usb_controller_use_the_wmi_attribute() {
     assert_eq!(rig.get(&format!("{led}/kbd_rgb_mode")), "0 1 0 255 128 2");
     rig.ok(Request::SetKbdRgb { rgb, save: true });
     assert_eq!(rig.get(&format!("{led}/kbd_rgb_mode")), "1 1 0 255 128 2");
-    rig.ok(Request::SetKbdRgbState {
+    rig.ok(Request::SetKbdPowerStates {
         state: serde_json::from_str(r#"{"boot":true,"awake":true,"sleep":false,"shutdown":false}"#)
             .unwrap(),
     });
     assert_eq!(rig.get(&format!("{led}/kbd_rgb_state")), "1 1 1 0 0");
+    // Over WMI only the keyboard can be switched.
+    let kbd = rig.daemon.status(false).keyboard.unwrap();
+    assert!(kbd.rgb_state_supported && !kbd.zones_supported);
+    let r = rig.err(Request::SetLightingZones {
+        zones: LightingZones::default(),
+    });
+    assert_eq!(r.error_kind, Some(ErrorKind::Unsupported));
     assert_eq!(rig.daemon.status(false).keyboard.unwrap().rgb, Some(rgb));
 
     // The effect cannot be read back, so it is restored on start.

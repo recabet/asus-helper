@@ -19,7 +19,7 @@ use crate::config::{AutoMode, ModeConfig};
 use crate::error::{Error, ErrorKind};
 use crate::fan::{Fan, FanCurve};
 use crate::gpu::{GpuMode, Holder};
-use crate::keyboard::{KbdRgb, KbdRgbState, RgbBackend};
+use crate::keyboard::{KbdRgb, LightingZones, PowerStates, RgbBackend};
 use crate::profile::Profile;
 
 pub const DEFAULT_SOCKET: &str = "/run/asus-helper/asus-helper.sock";
@@ -127,8 +127,14 @@ pub enum Request {
         #[serde(default)]
         save: bool,
     },
-    SetKbdRgbState {
-        state: KbdRgbState,
+    /// Power states of the keyboard lighting alone; the other zones keep
+    /// what they have.
+    SetKbdPowerStates {
+        state: PowerStates,
+    },
+    /// Power states of every lighting zone (USB lighting controllers).
+    SetLightingZones {
+        zones: LightingZones,
     },
     /// Set a simple firmware switch such as `panel_overdrive`.
     SetAttr {
@@ -351,10 +357,18 @@ pub struct KeyboardStatus {
     /// The USB lighting controller in use (`0b05:19b6 on hidraw0`).
     #[serde(default)]
     pub rgb_device: Option<String>,
+    /// The keyboard lighting can be switched per power state.
     pub rgb_state_supported: bool,
+    /// Zones besides the keyboard can be switched too (USB controllers).
+    #[serde(default)]
+    pub zones_supported: bool,
     /// Last effect set through asus-helper (the hardware cannot be queried).
     pub rgb: Option<KbdRgb>,
-    pub rgb_state: Option<KbdRgbState>,
+    /// Last power states set for the keyboard.
+    pub rgb_state: Option<PowerStates>,
+    /// Last power states set for all zones.
+    #[serde(default)]
+    pub zones: Option<LightingZones>,
 }
 
 /// A simple firmware switch.
@@ -621,8 +635,8 @@ mod tests {
                 },
                 save: false,
             },
-            Request::SetKbdRgbState {
-                state: KbdRgbState {
+            Request::SetKbdPowerStates {
+                state: PowerStates {
                     boot: true,
                     awake: true,
                     sleep: false,
