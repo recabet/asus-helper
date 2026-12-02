@@ -110,6 +110,31 @@ fn keyboard_brightness_and_lighting() {
 }
 
 #[test]
+fn changes_made_outside_kestrel_are_announced_but_not_fought() {
+    let mut rig = Rig::started();
+    // Let the first observation happen and drop the startup flag.
+    rig.ticks(2);
+    rig.daemon.take_changed();
+    rig.ticks(2);
+    assert!(!rig.daemon.take_changed(), "nothing happened");
+
+    // The keyboard backlight key was pressed.
+    rig.machine
+        .set("/sys/class/leds/asus::kbd_backlight/brightness", "1");
+    rig.ticks(1);
+    assert!(rig.daemon.take_changed());
+    assert_eq!(rig.daemon.status(false).keyboard.unwrap().brightness, Some(1));
+    rig.ticks(2);
+    assert!(!rig.daemon.take_changed(), "announced once");
+
+    // Another tool flipped a firmware switch.
+    rig.machine.set(&attr("panel_overdrive"), "0");
+    rig.ticks(1);
+    assert!(rig.daemon.take_changed());
+    assert!(rig.writes().is_empty(), "observed only: {:?}", rig.short_writes());
+}
+
+#[test]
 fn firmware_switches_are_restricted_to_safe_ones() {
     let mut rig = Rig::started();
     let r = rig.ok(Request::SetAttr {

@@ -164,6 +164,17 @@ pub struct Daemon {
     limiter: RateLimiter,
     telemetry: Arc<TelemetryCache>,
     changed: bool,
+    /// Settings other programs (or hotkeys) change behind our back, as last
+    /// seen; a difference is announced to subscribers.
+    external: Option<ExternalState>,
+}
+
+/// See [`Daemon::external`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExternalState {
+    kbd_brightness: Option<u8>,
+    charge_limit: Option<u8>,
+    toggles: Vec<Option<i64>>,
 }
 
 type Outcome = Result<(Option<String>, Report)>;
@@ -243,6 +254,7 @@ impl Daemon {
             limiter: RateLimiter::new(),
             telemetry: Arc::new(TelemetryCache::default()),
             changed: false,
+            external: None,
         };
         daemon.gpu.boot_mux = daemon.load_boot_mux();
         daemon
@@ -348,6 +360,28 @@ impl Daemon {
         self.check_external_profile();
         self.check_overrides_intact();
         self.poll_gpu_switch();
+        self.check_external_settings();
+    }
+
+    /// Notice changes made outside Kestrel (keyboard backlight keys, other
+    /// tools) so that clients do not show stale values. Nothing is written.
+    fn check_external_settings(&mut self) {
+        let fs = &self.fs;
+        let seen = ExternalState {
+            kbd_brightness: self.hw.keyboard.as_ref().and_then(|k| k.brightness(fs)),
+            charge_limit: self.hw.power.charge_limit(fs),
+            toggles: USER_TOGGLES
+                .iter()
+                .map(|name| self.hw.attrs.read_opt(fs, name))
+                .collect(),
+        };
+        if self.external.as_ref() != Some(&seen) {
+            // The first observation is not a change.
+            if self.external.is_some() {
+                self.changed = true;
+            }
+            self.external = Some(seen);
+        }
     }
 
     fn on_ac_change(&mut self, online: bool) {
@@ -1599,6 +1633,7 @@ impl Daemon {
             })
             .collect();
 
+        let profile = self.current_profile();
         let fans = Fan::ALL
             .into_iter()
             .filter(|f| {
@@ -1607,6 +1642,9 @@ impl Daemon {
             .map(|fan| {
                 let curve_supported = self.hw.fans.supports_curve(fs, fan);
                 FanStatus {
+                    default_curve: profile
+                        .and_then(|p| self.default_curves.get(&(p, fan)))
+                        .copied(),
                     fan,
                     rpm: self.hw.fans.rpm(fs, fan),
                     curve_supported,

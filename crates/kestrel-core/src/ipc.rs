@@ -278,6 +278,10 @@ pub struct FanStatus {
     pub curve_enabled: bool,
     /// Curve data held by the kernel (last custom curve or firmware default).
     pub kernel_curve: Option<FanCurve>,
+    /// The firmware's own curve for the current profile, once it has been
+    /// read (see [`Request::DefaultFanCurve`]).
+    #[serde(default)]
+    pub default_curve: Option<FanCurve>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

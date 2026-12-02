@@ -1447,7 +1447,6 @@ dependencies = [
  "eframe",
  "kestrel-core",
  "ksni",
- "serde_json",
 ]
 
 [[package]]
