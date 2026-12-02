@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Shared fixture: a daemon wired to a fake machine in a temp directory.
 #![allow(dead_code)]
 

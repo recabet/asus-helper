@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- asus-helper emblem: a gauge. Original artwork, same shape as the icon the
      application draws for its tray (crates/asus-helper-gui/src/icon.rs). -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">

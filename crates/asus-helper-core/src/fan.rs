@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Fan speeds and custom fan curves (hwmon `asus` / `asus_custom_fan_curve`).
 //!
 //! A curve is eight (temperature, duty) points per fan. asus-helper stores duty

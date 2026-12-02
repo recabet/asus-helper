@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! hwmon lookup and temperature sensors.
 
 use crate::sysfs::SysFs;

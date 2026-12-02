@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! ASUS Aura keyboard lighting over USB HID.
 //!
 //! On recent ROG laptops the keyboard LEDs belong to the keyboard's own

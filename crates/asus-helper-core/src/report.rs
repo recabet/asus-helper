@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The hardware support report (`asus-helper report`).
 //!
 //! Everything here only reads. The report is meant to be pasted into a

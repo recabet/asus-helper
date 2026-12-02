@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! asus-helper daemon: the only component that writes to the hardware.
 //!
 //! [`Daemon`] holds the state machine; [`server`] exposes it on a Unix

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Firmware performance profile (ACPI `platform_profile`).
 //!
 //! Changing the profile makes the ASUS firmware forget custom power limits

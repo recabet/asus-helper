@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! `asus-helper-gui`: the overlay panel, the regular window and the tray icon
 //! for the asus-helper daemon.
 

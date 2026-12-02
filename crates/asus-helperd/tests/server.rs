@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The socket protocol, end to end: a real server on a temp socket in front
 //! of a daemon that drives a fake machine.
 

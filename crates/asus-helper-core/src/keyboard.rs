@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Keyboard backlight (`asus::kbd_backlight` LED class device).
 //!
 //! Brightness is a plain LED brightness. Colour and effect have two possible

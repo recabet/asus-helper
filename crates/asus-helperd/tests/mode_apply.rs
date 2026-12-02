@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Mode application: write ordering, redundancy elimination and recovery
 //! when something else changes the profile.
 

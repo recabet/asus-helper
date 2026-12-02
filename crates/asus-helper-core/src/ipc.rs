@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Wire protocol between the daemon and its clients.
 //!
 //! Transport: a Unix stream socket carrying newline-delimited JSON. A client

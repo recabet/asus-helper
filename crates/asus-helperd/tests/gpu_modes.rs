@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! GPU mode transitions and the "dGPU in use" safety check.
 
 mod common;

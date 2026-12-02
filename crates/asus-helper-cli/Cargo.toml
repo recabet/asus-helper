@@ -3,6 +3,9 @@ name = "asus-helper"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "asus-helper command line client"
 
 [[bin]]

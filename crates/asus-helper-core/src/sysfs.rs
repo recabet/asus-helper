@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Rooted access to kernel pseudo-filesystems.
 //!
 //! All paths handed to [`SysFs`] are *virtual* absolute paths (`/sys/...`,

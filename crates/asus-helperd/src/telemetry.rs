@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! dGPU telemetry polling.
 //!
 //! `nvidia-smi` is the only source for GPU temperature and power. Two rules

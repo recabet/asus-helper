@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Tray icon (StatusNotifierItem): quick mode and GPU switching, and a way
 //! to show and hide the panel. Runs as its own small process
 //! (`asus-helper-gui --tray`); the panel is another process that it starts.

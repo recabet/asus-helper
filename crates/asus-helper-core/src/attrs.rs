@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! ASUS firmware attributes (power limits, GPU switches, panel options).
 //!
 //! The modern interface is the `asus-armoury` firmware-attributes class; each

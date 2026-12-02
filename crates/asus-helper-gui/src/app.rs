@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The control panel: a small overlay by default, a regular window on request.
 
 use std::collections::BTreeMap;

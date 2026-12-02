@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Persistent configuration (`/etc/asus-helper/config.toml`).
 //!
 //! The file is owned by the daemon. It is hand-editable, so everything read

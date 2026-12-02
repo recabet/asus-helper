@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Discrete GPU: discovery, safety checks, telemetry and mode planning.
 //!
 //! GPU modes map onto two firmware switches:

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A fake machine for tests and demos.
 //!
 //! [`FakeMachine::create`] lays out a directory tree that mirrors the kernel

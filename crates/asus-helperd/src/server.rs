@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Unix socket server around [`Daemon`].
 //!
 //! One thread per client connection, one ticker thread for housekeeping and

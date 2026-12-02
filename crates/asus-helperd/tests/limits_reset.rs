@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Taking power limits back.
 //!
 //! On the real machine (GU605CR) the firmware keeps a power limit until a

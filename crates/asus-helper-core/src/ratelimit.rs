@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Small helpers that keep hardware writes paced and input signals stable.
 
 use std::collections::HashMap;

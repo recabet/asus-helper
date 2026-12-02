@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Connection to the daemon, shared by the window and the tray.
 //!
 //! Two threads: one keeps an event subscription open (and reconnects when

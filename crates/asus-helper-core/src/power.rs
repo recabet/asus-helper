@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Battery and AC adapter (`/sys/class/power_supply`).
 
 use crate::error::{Error, Result};

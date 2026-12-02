@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! ASUS USB/I2C HID devices and the extras some of them stand for.
 //!
 //! Besides the keyboard's lighting controller ([`crate::aura`]) some models

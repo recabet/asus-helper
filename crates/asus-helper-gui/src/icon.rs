@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The asus-helper emblem, drawn in code: a gauge whose needle and colour follow
 //! the performance mode. Used for the tray and the window icon.
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Plain-text rendering of daemon state for the terminal.
 
 use std::fmt::Write as _;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! One overlay at a time.
 //!
 //! The overlay is a toggle: starting `asus-helper-gui` while a panel is open

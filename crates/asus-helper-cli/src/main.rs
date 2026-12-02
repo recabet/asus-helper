@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! `asus-helper`: command line client for the asus-helper daemon.
 //!
 //! Every command is a thin wrapper around one daemon request; validation of

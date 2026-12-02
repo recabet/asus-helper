@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Colours and widget styling (dark only).
 
 use asus_helper_core::config::ModeConfig;

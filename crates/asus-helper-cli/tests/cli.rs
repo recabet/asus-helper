@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Runs the real `asus-helper` binary against a daemon that drives a simulated
 //! machine, so the whole path (argument parsing, protocol, daemon, sysfs
 //! writes) is exercised.

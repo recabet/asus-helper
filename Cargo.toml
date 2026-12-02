@@ -6,6 +6,10 @@ members = ["crates/asus-helper-core", "crates/asus-helperd", "crates/asus-helper
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/OWNER/asus-helper"
+# Not a library for others: the crates are built and installed together.
+publish = false
 
 [workspace.dependencies]
 asus-helper-core = { path = "crates/asus-helper-core" }

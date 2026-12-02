@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Interactive 8-point fan curve editor.
 
 use asus_helper_core::fan::{

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Other model families: the daemon must start on each of them, show what
 //! the machine has, hide what it lacks and validate every write.
 

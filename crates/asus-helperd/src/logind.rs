@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Suspend/resume notifications from systemd-logind.
 //!
 //! logind emits `PrepareForSleep(true)` before the machine sleeps and

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Battery, keyboard, firmware switches, sensors and degraded hardware.
 
 mod common;

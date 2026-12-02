@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The daemon's state machine: owns the configuration and performs every
 //! hardware write. It is synchronous and free of I/O plumbing so it can be
 //! driven directly in tests; `server.rs` wraps it in a socket server.

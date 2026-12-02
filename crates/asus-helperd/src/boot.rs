@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Start-up plumbing: waiting for the kernel drivers and telling systemd
 //! when the daemon is ready.
 //!

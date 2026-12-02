@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! asus-helper core: the sysfs hardware layer, configuration model, validation
 //! and the IPC types shared by the daemon, the CLI and the GUI.
 //!
