@@ -245,8 +245,9 @@ pub fn report_sizes(descriptor: &[u8], report_id: u8, usage_page: u16) -> Option
                     OUTPUT => 1,
                     _ => 2,
                 };
-                bits[slot] = bits[slot]
-                    .saturating_add(u64::from(globals.report_size) * u64::from(globals.report_count));
+                bits[slot] = bits[slot].saturating_add(
+                    u64::from(globals.report_size) * u64::from(globals.report_count),
+                );
                 found = true;
             }
             _ => {}
@@ -511,10 +512,19 @@ mod tests {
     #[test]
     fn handshake_matches_the_known_sequence() {
         let [init, ident, query] = handshake_packets();
-        assert_eq!(init.to_vec(), unhex("5d b9 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"));
-        assert_eq!(ident.to_vec(), unhex("5d 41 53 55 53 20 54 65 63 68 2e 49 6e 63 2e 00 00"));
+        assert_eq!(
+            init.to_vec(),
+            unhex("5d b9 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00")
+        );
+        assert_eq!(
+            ident.to_vec(),
+            unhex("5d 41 53 55 53 20 54 65 63 68 2e 49 6e 63 2e 00 00")
+        );
         assert_eq!(&ident[1..15], b"ASUS Tech.Inc.");
-        assert_eq!(query.to_vec(), unhex("5d 05 20 31 00 08 00 00 00 00 00 00 00 00 00 00 00"));
+        assert_eq!(
+            query.to_vec(),
+            unhex("5d 05 20 31 00 08 00 00 00 00 00 00 00 00 00 00 00")
+        );
     }
 
     #[test]
@@ -543,8 +553,14 @@ mod tests {
         let effect = rgb(RgbMode::Static, (0, 0, 0xff), RgbSpeed::Normal);
         let [first, set, apply] = effect_sequence(&effect);
         assert_eq!(first, effect_packet(&effect));
-        assert_eq!(set.to_vec(), unhex("5d b5 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"));
-        assert_eq!(apply.to_vec(), unhex("5d b4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"));
+        assert_eq!(
+            set.to_vec(),
+            unhex("5d b5 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00")
+        );
+        assert_eq!(
+            apply.to_vec(),
+            unhex("5d b4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00")
+        );
     }
 
     #[test]
@@ -604,10 +620,14 @@ mod tests {
         let odd = [0xfe, 0x02, 0x10, 0xaa, 0xbb, 0xb4, 0xb4, 0xfe];
         assert_eq!(report_sizes(&odd, REPORT_ID, USAGE_PAGE), None);
         // Push and pop restore the report ID.
-        let mut pushed = vec![0x06, 0x31, 0xff, 0x85, 0x5d, 0x75, 0x08, 0xa4, 0x85, 0x01, 0xb4];
+        let mut pushed = vec![
+            0x06, 0x31, 0xff, 0x85, 0x5d, 0x75, 0x08, 0xa4, 0x85, 0x01, 0xb4,
+        ];
         pushed.extend([0x95, 0x10, 0xb1, 0x00]);
         assert_eq!(
-            report_sizes(&pushed, REPORT_ID, USAGE_PAGE).unwrap().feature,
+            report_sizes(&pushed, REPORT_ID, USAGE_PAGE)
+                .unwrap()
+                .feature,
             16
         );
     }
@@ -647,8 +667,20 @@ mod tests {
         // put another ASUS device without lighting reports first.
         m.remove_aura();
         assert_eq!(AuraDevice::discover(&fs), None);
-        m.add_hid_device("hidraw2", 0x0b05, 0x1a30, "Other ASUS device", &[0x05, 0x01, 0xc0]);
-        m.add_hid_device("hidraw12", 0x0b05, 0x1866, "N-KEY Device", DESCRIPTOR_CLASSIC);
+        m.add_hid_device(
+            "hidraw2",
+            0x0b05,
+            0x1a30,
+            "Other ASUS device",
+            &[0x05, 0x01, 0xc0],
+        );
+        m.add_hid_device(
+            "hidraw12",
+            0x0b05,
+            0x1866,
+            "N-KEY Device",
+            DESCRIPTOR_CLASSIC,
+        );
         m.add_hid_device("hidraw3", 0x046d, 0xc52b, "Not ASUS", DESCRIPTOR_CLASSIC);
         let device = AuraDevice::discover(&fs).unwrap();
         assert_eq!(device.node, "hidraw12");
@@ -662,7 +694,9 @@ mod tests {
         let m = FakeMachine::create(dir.path()).unwrap();
         m.remove_aura();
         // Feature report 0x5d of 8 bytes on the right page.
-        let tiny = [0x06, 0x31, 0xff, 0x85, 0x5d, 0x75, 0x08, 0x95, 0x08, 0xb1, 0x00];
+        let tiny = [
+            0x06, 0x31, 0xff, 0x85, 0x5d, 0x75, 0x08, 0x95, 0x08, 0xb1, 0x00,
+        ];
         m.add_hid_device("hidraw0", 0x0b05, 0x1234, "Tiny", &tiny);
         assert_eq!(AuraDevice::discover(&m.fs()), None);
     }
@@ -675,12 +709,17 @@ mod tests {
         let device = AuraDevice::discover(&fs).unwrap();
         let red = rgb(RgbMode::Static, (0xff, 0, 0), RgbSpeed::Normal);
 
-        device.set_effect(&fs, Transport::Feature, &red, true).unwrap();
+        device
+            .set_effect(&fs, Transport::Feature, &red, true)
+            .unwrap();
         let log = m.aura_log();
         assert_eq!(log.len(), 6);
         let pad_hex = |head: &str| format!("feature {head}{}", "00".repeat(128 - head.len() / 2));
         assert_eq!(log[0], pad_hex("5db9"));
-        assert_eq!(log[1], pad_hex("5d415355532054656368 2e496e632e".replace(' ', "").as_str()));
+        assert_eq!(
+            log[1],
+            pad_hex("5d415355532054656368 2e496e632e".replace(' ', "").as_str())
+        );
         assert_eq!(log[2], pad_hex("5d0520310008"));
         assert_eq!(log[3], pad_hex("5db30000ff0000eb"));
         assert_eq!(log[4], pad_hex("5db5"));
@@ -690,7 +729,9 @@ mod tests {
         // Without the handshake only the effect is sent; output reports are
         // the same bytes through the other transport.
         m.clear_aura_log();
-        device.set_effect(&fs, Transport::Output, &red, false).unwrap();
+        device
+            .set_effect(&fs, Transport::Output, &red, false)
+            .unwrap();
         let log = m.aura_log();
         assert_eq!(log.len(), 3);
         assert!(log.iter().all(|l| l.starts_with("output 5db")));
@@ -741,7 +782,9 @@ mod tests {
         let device = AuraDevice::discover(&fs).unwrap();
         std::fs::remove_file(fs.resolve("/dev/hidraw0")).unwrap();
         let red = rgb(RgbMode::Static, (0xff, 0, 0), RgbSpeed::Normal);
-        let err = device.set_effect(&fs, Transport::Feature, &red, true).unwrap_err();
+        let err = device
+            .set_effect(&fs, Transport::Feature, &red, true)
+            .unwrap_err();
         assert!(err.to_string().contains("/dev/hidraw0"), "{err}");
     }
 }

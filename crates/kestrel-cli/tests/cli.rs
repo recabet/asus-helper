@@ -152,14 +152,18 @@ fn mode_commands() {
 
     bench.ok(&["mode", "auto", "on", "--ac", "Turbo", "--battery", "Silent"]);
     assert_eq!(bench.ok(&["mode", "get"]), "Turbo\n");
-    assert!(bench.ok(&["mode", "list"]).contains("Turbo on AC, Silent on battery"));
+    assert!(bench
+        .ok(&["mode", "list"])
+        .contains("Turbo on AC, Silent on battery"));
     bench.ok(&["mode", "auto", "off"]);
 }
 
 #[test]
 fn limits_commands() {
     let bench = Bench::new();
-    let out = bench.ok(&["limits", "set", "--pl1", "45", "--pl2", "60", "--temp", "80"]);
+    let out = bench.ok(&[
+        "limits", "set", "--pl1", "45", "--pl2", "60", "--temp", "80",
+    ]);
     assert!(!out.is_empty());
     assert_eq!(bench.attr("ppt_pl1_spl"), "45");
     assert_eq!(bench.attr("ppt_pl2_sppt"), "60");
@@ -182,7 +186,9 @@ fn limits_commands() {
     assert_eq!(code, 1);
 
     // Limits of another mode are stored but not applied now.
-    bench.ok(&["limits", "set", "--tgp", "95", "--boost", "10", "--mode", "Turbo"]);
+    bench.ok(&[
+        "limits", "set", "--tgp", "95", "--boost", "10", "--mode", "Turbo",
+    ]);
     assert_eq!(bench.attr("nv_tgp"), "105");
     let shown = bench.ok(&["limits", "get", "--mode", "turbo"]);
     assert!(shown.contains("95 W"), "{shown}");
@@ -199,7 +205,10 @@ fn limits_commands() {
     let shown = bench.ok(&["limits", "get"]);
     assert!(shown.contains("60 W"), "{shown}");
     assert!(!shown.contains("45 W"), "{shown}");
-    let pl1 = shown.lines().find(|l| l.starts_with("ppt_pl1_spl")).unwrap();
+    let pl1 = shown
+        .lines()
+        .find(|l| l.starts_with("ppt_pl1_spl"))
+        .unwrap();
     assert!(pl1.contains("85 W") && pl1.contains("default"), "{pl1}");
     assert!(!pl1.contains("custom"), "{pl1}");
 
@@ -218,7 +227,10 @@ fn limits_commands() {
     let shown = bench.ok(&["limits", "get"]);
     assert!(!shown.contains("custom"), "{shown}");
     assert!(!shown.contains("firmware default"), "{shown}");
-    assert!(shown.contains("110 W") && shown.contains("87 °C"), "{shown}");
+    assert!(
+        shown.contains("110 W") && shown.contains("87 °C"),
+        "{shown}"
+    );
     assert_eq!(shown.matches("default").count(), 5, "{shown}");
 
     // A value in force that neither the mode nor the default explains is
@@ -227,8 +239,14 @@ fn limits_commands() {
         .machine
         .set(&format!("{ARMOURY_DIR}/ppt_pl2_sppt/current_value"), "70");
     let shown = bench.ok(&["limits", "get"]);
-    let pl2 = shown.lines().find(|l| l.starts_with("ppt_pl2_sppt")).unwrap();
-    assert!(pl2.contains("70 W") && pl2.contains("default 110 W"), "{pl2}");
+    let pl2 = shown
+        .lines()
+        .find(|l| l.starts_with("ppt_pl2_sppt"))
+        .unwrap();
+    assert!(
+        pl2.contains("70 W") && pl2.contains("default 110 W"),
+        "{pl2}"
+    );
     let (code, _) = bench.fail(&["limits", "get", "--mode", "Nope"]);
     assert_eq!(code, 2);
 }
@@ -243,12 +261,20 @@ fn fan_commands() {
     assert_eq!(bench.get(&format!("{CURVES}/pwm1_auto_point6_pwm")), "141");
 
     let shown = bench.ok(&["fan", "show"]);
-    assert!(shown.contains(&format!("custom curve (active): {GOOD_CURVE}")), "{shown}");
+    assert!(
+        shown.contains(&format!("custom curve (active): {GOOD_CURVE}")),
+        "{shown}"
+    );
     assert!(shown.contains("gpu fan"), "{shown}");
 
     // Raw PWM input is converted, not misread as percent.
     bench.ok(&[
-        "fan", "set", "--fan", "gpu", "--pwm", "--curve",
+        "fan",
+        "set",
+        "--fan",
+        "gpu",
+        "--pwm",
+        "--curve",
         "30:0,40:13,50:26,60:51,70:90,80:141,90:166,100:255",
     ]);
     assert_eq!(bench.get(&format!("{CURVES}/pwm2_enable")), "1");
@@ -278,12 +304,19 @@ fn fan_commands() {
 
     bench.ok(&["fan", "reset", "--fan", "cpu"]);
     assert_ne!(bench.get(&format!("{CURVES}/pwm1_enable")), "1");
-    assert_eq!(bench.get(&format!("{CURVES}/pwm2_enable")), "1", "gpu curve kept");
+    assert_eq!(
+        bench.get(&format!("{CURVES}/pwm2_enable")),
+        "1",
+        "gpu curve kept"
+    );
     bench.ok(&["fan", "reset"]);
     assert!(!bench.ok(&["fan", "show"]).contains("custom"));
 
     let default = bench.ok(&["fan", "default", "--fan", "cpu"]);
-    assert_eq!(default.trim(), "0:2,50:10,55:16,60:24,65:34,70:45,75:56,80:68");
+    assert_eq!(
+        default.trim(),
+        "0:2,50:10,55:16,60:24,65:34,70:45,75:56,80:68"
+    );
 }
 
 #[test]
@@ -302,13 +335,19 @@ fn gpu_commands() {
     assert!(err.contains("--force"), "{err}");
     assert_eq!(bench.attr("dgpu_disable"), "0");
     let shown = bench.ok(&["gpu", "get"]);
-    assert!(shown.contains("Eco selected, currently Standard"), "{shown}");
+    assert!(
+        shown.contains("Eco selected, currently Standard"),
+        "{shown}"
+    );
     assert!(shown.contains("in use by Hyprland (pid 812)"), "{shown}");
 
     bench.ok(&["gpu", "set", "eco", "--force"]);
     assert_eq!(bench.attr("dgpu_disable"), "1");
     let shown = bench.ok(&["gpu", "get"]);
-    assert!(shown.contains("Eco") && shown.contains("powered off"), "{shown}");
+    assert!(
+        shown.contains("Eco") && shown.contains("powered off"),
+        "{shown}"
+    );
 
     bench.ok(&["gpu", "set", "standard"]);
     assert_eq!(bench.attr("dgpu_disable"), "0");
@@ -332,7 +371,9 @@ fn battery_keyboard_and_switches() {
     assert!(err.contains("20"), "{err}");
     bench.ok(&["battery", "full-charge"]);
     assert_eq!(bench.get(THRESHOLD), "100");
-    assert!(bench.ok(&["battery", "get"]).contains("back to 80 % after unplugging"));
+    assert!(bench
+        .ok(&["battery", "get"])
+        .contains("back to 80 % after unplugging"));
     bench.ok(&["battery", "full-charge", "--off"]);
     assert_eq!(bench.get(THRESHOLD), "80");
 
@@ -350,7 +391,10 @@ fn battery_keyboard_and_switches() {
     assert_eq!(&reports[0][..2], &[0x5d, 0xb9]);
     assert_eq!(&reports[1][..15], b"]ASUS Tech.Inc.");
     assert_eq!(&reports[2][..6], &[0x5d, 0x05, 0x20, 0x31, 0x00, 0x08]);
-    assert_eq!(&reports[3][..9], &[0x5d, 0xb3, 0x00, 0x00, 0xff, 0x00, 0x00, 0xeb, 0x00]);
+    assert_eq!(
+        &reports[3][..9],
+        &[0x5d, 0xb3, 0x00, 0x00, 0xff, 0x00, 0x00, 0xeb, 0x00]
+    );
     assert_eq!(&reports[4][..2], &[0x5d, 0xb5]);
     assert_eq!(&reports[5][..2], &[0x5d, 0xb4]);
     assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_mode")), "");
@@ -358,16 +402,27 @@ fn battery_keyboard_and_switches() {
     // Unspecified parts keep their previous value.
     bench.machine.clear_aura_log();
     bench.ok(&["kbd", "rgb", "--color", "ff8000"]);
-    bench.ok(&["kbd", "rgb", "--mode", "breathe", "--speed", "fast", "--save"]);
+    bench.ok(&[
+        "kbd", "rgb", "--mode", "breathe", "--speed", "fast", "--save",
+    ]);
     let reports = bench.machine.aura_reports();
     assert_eq!(reports.len(), 6, "two effects, no second handshake");
-    assert_eq!(&reports[0][..8], &[0x5d, 0xb3, 0x00, 0x00, 0xff, 0x80, 0x00, 0xeb]);
-    assert_eq!(&reports[3][..8], &[0x5d, 0xb3, 0x00, 0x01, 0xff, 0x80, 0x00, 0xf5]);
+    assert_eq!(
+        &reports[0][..8],
+        &[0x5d, 0xb3, 0x00, 0x00, 0xff, 0x80, 0x00, 0xeb]
+    );
+    assert_eq!(
+        &reports[3][..8],
+        &[0x5d, 0xb3, 0x00, 0x01, 0xff, 0x80, 0x00, 0xf5]
+    );
     bench.ok(&["kbd", "state", "--sleep", "on", "--boot", "off"]);
     assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_state")), "1 0 1 1 0");
     let status = bench.ok(&["status"]);
     assert!(status.contains("Breathe #ff8000"), "{status}");
-    assert!(status.contains("lighting over USB, 0b05:19b6 on hidraw0"), "{status}");
+    assert!(
+        status.contains("lighting over USB, 0b05:19b6 on hidraw0"),
+        "{status}"
+    );
 
     bench.ok(&["overdrive", "off"]);
     assert_eq!(bench.attr("panel_overdrive"), "0");
@@ -407,9 +462,8 @@ fn watch_streams_json_lines() {
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut next = || -> serde_json::Value {
-        serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap()
-    };
+    let mut next =
+        || -> serde_json::Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
 
     let first = next();
     assert_eq!(first["type"], "status");

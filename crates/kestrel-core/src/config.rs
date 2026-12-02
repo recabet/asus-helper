@@ -212,7 +212,10 @@ pub fn validate_mode_name(name: &str) -> Result<()> {
         || name.len() > MAX_MODE_NAME
         || !ok_chars
         || name != name.trim()
-        || !name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        || !name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
     {
         return Err(Error::invalid(format!(
             "invalid mode name {name:?}: use 1-{MAX_MODE_NAME} letters, digits, spaces or -_+. \
@@ -224,7 +227,9 @@ pub fn validate_mode_name(name: &str) -> Result<()> {
 
 impl Config {
     pub fn mode(&self, name: &str) -> Option<&ModeConfig> {
-        self.modes.iter().find(|m| m.name.eq_ignore_ascii_case(name))
+        self.modes
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name))
     }
 
     pub fn mode_mut(&mut self, name: &str) -> Option<&mut ModeConfig> {
@@ -296,7 +301,10 @@ impl Config {
             }
             if let Err(e) = validate_mode_name(&mode.name) {
                 notes.push(format!("dropped mode: {e}"));
-            } else if modes.iter().any(|m| m.name.eq_ignore_ascii_case(&mode.name)) {
+            } else if modes
+                .iter()
+                .any(|m| m.name.eq_ignore_ascii_case(&mode.name))
+            {
                 notes.push(format!("dropped duplicate mode {:?}", mode.name));
             } else if modes.len() >= MAX_MODES {
                 notes.push(format!("dropped mode {:?}: too many modes", mode.name));
@@ -372,8 +380,7 @@ impl Config {
     }
 
     pub fn from_toml(text: &str) -> Result<(Self, Vec<String>)> {
-        let mut config: Config =
-            toml::from_str(text).map_err(|e| Error::Config(e.to_string()))?;
+        let mut config: Config = toml::from_str(text).map_err(|e| Error::Config(e.to_string()))?;
         let notes = config.normalize();
         Ok((config, notes))
     }
@@ -413,7 +420,8 @@ impl Config {
     }
 }
 
-const HEADER: &str = "# Kestrel configuration. Managed by kestreld; edit while the daemon is stopped\n\
+const HEADER: &str =
+    "# Kestrel configuration. Managed by kestreld; edit while the daemon is stopped\n\
 # or use the `kestrel` command. Fan curves are [temperature °C, duty %] pairs.\n\n";
 
 #[cfg(test)]
@@ -448,10 +456,18 @@ mod tests {
         let turbo = c.mode_mut("turbo").unwrap();
         turbo.limits.insert("ppt_pl1_spl".into(), 80);
         turbo.limits.insert("nv_tgp".into(), 105);
-        turbo.cpu_curve = Some("30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100".parse().unwrap());
+        turbo.cpu_curve = Some(
+            "30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100"
+                .parse()
+                .unwrap(),
+        );
         let mut custom = ModeConfig::new("Night coding", Profile::Quiet);
         custom.limits.insert("ppt_pl2_sppt".into(), 45);
-        custom.gpu_curve = Some("30:0,40:0,50:5,60:10,70:20,80:40,90:60,100:80".parse().unwrap());
+        custom.gpu_curve = Some(
+            "30:0,40:0,50:5,60:10,70:20,80:40,90:60,100:80"
+                .parse()
+                .unwrap(),
+        );
         c.modes.push(custom);
         c
     }
@@ -504,8 +520,14 @@ mod tests {
 
         let bad = text.replace("100:100\"", "100:300\"");
         let err = Config::from_toml(&bad).unwrap_err().to_string();
-        assert!(err.contains("cpu_curve") || err.contains("300") || err.contains("percent"), "{err}");
-        let bad = text.replace("cpu_curve = \"30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100\"", "cpu_curve = 7");
+        assert!(
+            err.contains("cpu_curve") || err.contains("300") || err.contains("percent"),
+            "{err}"
+        );
+        let bad = text.replace(
+            "cpu_curve = \"30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100\"",
+            "cpu_curve = 7",
+        );
         assert!(Config::from_toml(&bad).is_err());
     }
 
@@ -522,7 +544,10 @@ mod tests {
         assert_eq!(config.gpu_mode, Some(GpuMode::Optimized));
         assert_eq!(config.battery_limit, Some(80));
         assert_eq!(config.auto_mode.target(false), Some("Silent"));
-        assert_eq!(config.keyboard.rgb.unwrap().color, Color::new(0xff, 0x40, 0x00));
+        assert_eq!(
+            config.keyboard.rgb.unwrap().color,
+            Color::new(0xff, 0x40, 0x00)
+        );
         assert_eq!(config.settings.settle_ms, 300);
         let turbo = config.mode("Turbo").unwrap();
         assert_eq!(turbo.limits.get("ppt_pl2_sppt"), Some(&95));
@@ -611,7 +636,11 @@ base = "balanced"
     fn forced_unsafe_curves_survive_reload() {
         let mut c = Config::default();
         let m = c.mode_mut("Silent").unwrap();
-        m.cpu_curve = Some("30:0,40:0,50:0,60:0,70:0,80:0,90:10,100:20".parse().unwrap());
+        m.cpu_curve = Some(
+            "30:0,40:0,50:0,60:0,70:0,80:0,90:10,100:20"
+                .parse()
+                .unwrap(),
+        );
         m.allow_unsafe_curves = true;
         let (parsed, notes) = Config::from_toml(&c.to_toml().unwrap()).unwrap();
         assert!(notes.is_empty());

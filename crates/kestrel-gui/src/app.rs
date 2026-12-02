@@ -251,7 +251,9 @@ impl std::str::FromStr for Tab {
         match s.to_ascii_lowercase().as_str() {
             "overview" | "main" => Ok(Tab::Overview),
             "tuning" | "fans" | "power" => Ok(Tab::Tuning),
-            other => Err(format!("unknown tab '{other}' (expected overview or tuning)")),
+            other => Err(format!(
+                "unknown tab '{other}' (expected overview or tuning)"
+            )),
         }
     }
 }
@@ -295,12 +297,7 @@ fn temp_color(temp: f32) -> Color32 {
 // Layout helpers
 // ---------------------------------------------------------------------------
 
-fn card(
-    ui: &mut Ui,
-    title: &str,
-    header_right: impl FnOnce(&mut Ui),
-    body: impl FnOnce(&mut Ui),
-) {
+fn card(ui: &mut Ui, title: &str, header_right: impl FnOnce(&mut Ui), body: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(theme::CARD)
         .stroke(Stroke::new(1.0, theme::CARD_STROKE))
@@ -328,7 +325,9 @@ fn limit_in_force(limit: &kestrel_core::ipc::LimitInfo) -> String {
     let with_unit = |v: i64| format!("{v} {}", limit.unit).trim_end().to_string();
     match (limit.current, limit.default) {
         (Some(now), Some(default)) if now == default => format!("{} (default)", with_unit(now)),
-        (Some(now), Some(default)) => format!("{} (default is {})", with_unit(now), with_unit(default)),
+        (Some(now), Some(default)) => {
+            format!("{} (default is {})", with_unit(now), with_unit(default))
+        }
         (Some(now), None) => with_unit(now),
         (None, Some(default)) => format!("{} (default)", with_unit(default)),
         (None, None) => "firmware default".to_string(),
@@ -423,7 +422,11 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, socket: PathBuf, tab: Tab) -> Self {
         theme::apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
-        let link = Link::start(socket.clone(), true, Arc::new(move || ctx.request_repaint()));
+        let link = Link::start(
+            socket.clone(),
+            true,
+            Arc::new(move || ctx.request_repaint()),
+        );
         Self {
             link,
             socket,
@@ -448,8 +451,7 @@ impl App {
             .as_ref()
             .and_then(|b| b.configured_limit.or(b.limit))
         {
-            self.battery
-                .sync(&limit, self.link.is_busy(KEY_BATTERY));
+            self.battery.sync(&limit, self.link.is_busy(KEY_BATTERY));
         }
         if let Some(keyboard) = &status.keyboard {
             if let Some(level) = keyboard.brightness {
@@ -708,7 +710,10 @@ impl App {
             },
             |ui| {
                 const HELP: [(GpuMode, &str); 4] = [
-                    (GpuMode::Eco, "Integrated graphics only; the dGPU is powered off"),
+                    (
+                        GpuMode::Eco,
+                        "Integrated graphics only; the dGPU is powered off",
+                    ),
                     (GpuMode::Standard, "Hybrid: the dGPU wakes up on demand"),
                     (
                         GpuMode::Ultimate,
@@ -895,10 +900,7 @@ impl App {
                         Fan::Cpu => "CPU fan",
                         Fan::Gpu => "GPU fan",
                     };
-                    if ui
-                        .selectable_label(*fan_tab == *candidate, label)
-                        .clicked()
-                    {
+                    if ui.selectable_label(*fan_tab == *candidate, label).clicked() {
                         *fan_tab = *candidate;
                     }
                 }
@@ -952,8 +954,9 @@ impl App {
                 }
 
                 ui.horizontal(|ui| {
-                    let can_apply =
-                        valid.is_ok() && (safe || draft.allow_unsafe) && (dirty || !draft.is_custom());
+                    let can_apply = valid.is_ok()
+                        && (safe || draft.allow_unsafe)
+                        && (dirty || !draft.is_custom());
                     if ui.add_enabled(can_apply, Button::new("Apply")).clicked() {
                         link.send(Request::SetFanCurve {
                             mode: Some(mode_name.clone()),
@@ -1026,7 +1029,8 @@ impl App {
                     ui.spacing_mut().slider_width = (ui.available_width() - 78.0).max(80.0);
                     let response = ui.add_enabled(
                         !battery.full_charge,
-                        Slider::new(value, kestrel_core::power::MIN_CHARGE_LIMIT..=100).suffix(" %"),
+                        Slider::new(value, kestrel_core::power::MIN_CHARGE_LIMIT..=100)
+                            .suffix(" %"),
                     );
                     if response.changed() {
                         draft.edited = Some(Instant::now());
@@ -1085,10 +1089,7 @@ impl App {
                         if ui.add(Button::new(label).selected(selected)).clicked() && !selected {
                             brightness.value = Some(level);
                             brightness.touch();
-                            link.send_latest(
-                                KEY_BRIGHTNESS,
-                                Request::SetKbdBrightness { level },
-                            );
+                            link.send_latest(KEY_BRIGHTNESS, Request::SetKbdBrightness { level });
                         }
                     }
                 });
@@ -1199,35 +1200,32 @@ impl App {
         let notice = snap.notice.as_ref().filter(|notice| {
             notice.kind != NoticeKind::Info || notice.at.elapsed() < INFO_NOTICE_TIME
         });
-        ui.horizontal(|ui| {
-            match notice {
-                Some(notice) => {
-                    let color = match notice.kind {
-                        NoticeKind::Info => theme::OK,
-                        NoticeKind::Warning => theme::WARNING,
-                        NoticeKind::Error => theme::DANGER,
-                    };
-                    if notice.kind == NoticeKind::Info {
-                        ui.ctx().request_repaint_after(
-                            INFO_NOTICE_TIME.saturating_sub(notice.at.elapsed())
-                                + Duration::from_millis(50),
-                        );
-                    } else if ui.small_button("Dismiss").clicked() {
-                        self.link.dismiss_notice();
-                    }
-                    ui.add(
-                        egui::Label::new(RichText::new(&notice.text).color(color).size(12.5))
-                            .wrap(),
+        ui.horizontal(|ui| match notice {
+            Some(notice) => {
+                let color = match notice.kind {
+                    NoticeKind::Info => theme::OK,
+                    NoticeKind::Warning => theme::WARNING,
+                    NoticeKind::Error => theme::DANGER,
+                };
+                if notice.kind == NoticeKind::Info {
+                    ui.ctx().request_repaint_after(
+                        INFO_NOTICE_TIME.saturating_sub(notice.at.elapsed())
+                            + Duration::from_millis(50),
                     );
+                } else if ui.small_button("Dismiss").clicked() {
+                    self.link.dismiss_notice();
                 }
-                None => {
-                    let version = snap
-                        .status
-                        .as_ref()
-                        .map(|s| format!("kestreld {}", s.version))
-                        .unwrap_or_default();
-                    ui.label(weak(version).size(11.0));
-                }
+                ui.add(
+                    egui::Label::new(RichText::new(&notice.text).color(color).size(12.5)).wrap(),
+                );
+            }
+            None => {
+                let version = snap
+                    .status
+                    .as_ref()
+                    .map(|s| format!("kestreld {}", s.version))
+                    .unwrap_or_default();
+                ui.label(weak(version).size(11.0));
             }
         });
     }
@@ -1338,7 +1336,12 @@ impl eframe::App for App {
 pub fn window_icon() -> egui::IconData {
     let size = 128;
     egui::IconData {
-        rgba: icon::render_rgba(size, icon::accent(Some(Profile::Balanced), false), 0.35, true),
+        rgba: icon::render_rgba(
+            size,
+            icon::accent(Some(Profile::Balanced), false),
+            0.35,
+            true,
+        ),
         width: size,
         height: size,
     }

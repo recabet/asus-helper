@@ -3,10 +3,10 @@
 mod common;
 
 use common::*;
+use kestrel_core::aura::Transport;
 use kestrel_core::error::ErrorKind;
 use kestrel_core::fan::Fan;
 use kestrel_core::ipc::Request;
-use kestrel_core::aura::Transport;
 use kestrel_core::keyboard::{KbdRgb, RgbBackend};
 use kestrel_core::SysFs;
 use kestreld::{Daemon, Options};
@@ -55,7 +55,11 @@ fn one_time_full_charge_ends_at_the_next_unplug() {
     );
     let battery = r.status.unwrap().battery.unwrap();
     assert!(battery.full_charge);
-    assert_eq!(battery.configured_limit, Some(60), "the stored limit is untouched");
+    assert_eq!(
+        battery.configured_limit,
+        Some(60),
+        "the stored limit is untouched"
+    );
     assert_eq!(rig.daemon.config().battery_limit, Some(60));
 
     rig.clear();
@@ -102,7 +106,10 @@ fn keyboard_brightness_goes_through_the_led_class() {
     let kbd = rig.daemon.status(false).keyboard.unwrap();
     assert_eq!(kbd.brightness, Some(1));
     assert_eq!(kbd.max_brightness, 3);
-    assert!(rig.machine.aura_log().is_empty(), "brightness is not a lighting report");
+    assert!(
+        rig.machine.aura_log().is_empty(),
+        "brightness is not a lighting report"
+    );
 }
 
 #[test]
@@ -117,7 +124,10 @@ fn keyboard_lighting_uses_the_usb_controller_when_there_is_one() {
 
     // The first effect is preceded by the handshake.
     let red: KbdRgb = serde_json::from_str(r##"{"mode":"static","color":"#ff0000"}"##).unwrap();
-    rig.ok(Request::SetKbdRgb { rgb: red, save: false });
+    rig.ok(Request::SetKbdRgb {
+        rgb: red,
+        save: false,
+    });
     let mut expected: Vec<String> = HANDSHAKE.iter().map(|p| feature(p)).collect();
     expected.extend([
         feature("5d b3 00 00 ff 00 00 eb"),
@@ -133,9 +143,18 @@ fn keyboard_lighting_uses_the_usb_controller_when_there_is_one() {
     // the controller's own mode numbers and speed codes.
     rig.machine.clear_aura_log();
     for (json, head) in [
-        (r##"{"mode":"breathe","color":"#00ff80","speed":"fast"}"##, "5d b3 00 01 00 ff 80 f5"),
-        (r##"{"mode":"cycle","color":"#000000","speed":"slow"}"##, "5d b3 00 02 00 00 00 e1"),
-        (r##"{"mode":"strobe","color":"#102030","speed":"normal"}"##, "5d b3 00 0a 10 20 30 eb"),
+        (
+            r##"{"mode":"breathe","color":"#00ff80","speed":"fast"}"##,
+            "5d b3 00 01 00 ff 80 f5",
+        ),
+        (
+            r##"{"mode":"cycle","color":"#000000","speed":"slow"}"##,
+            "5d b3 00 02 00 00 00 e1",
+        ),
+        (
+            r##"{"mode":"strobe","color":"#102030","speed":"normal"}"##,
+            "5d b3 00 0a 10 20 30 eb",
+        ),
     ] {
         let rgb: KbdRgb = serde_json::from_str(json).unwrap();
         rig.ok(Request::SetKbdRgb { rgb, save: true });
@@ -162,18 +181,27 @@ fn keyboard_lighting_uses_the_usb_controller_when_there_is_one() {
 fn a_failing_lighting_controller_is_reported_and_greeted_again() {
     let mut rig = Rig::started();
     let red: KbdRgb = serde_json::from_str(r##"{"mode":"static","color":"#ff0000"}"##).unwrap();
-    rig.ok(Request::SetKbdRgb { rgb: red, save: false });
+    rig.ok(Request::SetKbdRgb {
+        rgb: red,
+        save: false,
+    });
     rig.machine.clear_aura_log();
 
     // The device node disappears (keyboard controller reset).
     let node = rig.fs.resolve("/dev/hidraw0");
     std::fs::remove_file(&node).unwrap();
-    let r = rig.err(Request::SetKbdRgb { rgb: red, save: false });
+    let r = rig.err(Request::SetKbdRgb {
+        rgb: red,
+        save: false,
+    });
     assert!(r.error.unwrap().contains("/dev/hidraw0"));
 
     // Back again: the next effect starts with the handshake.
     std::fs::write(&node, "").unwrap();
-    rig.ok(Request::SetKbdRgb { rgb: red, save: false });
+    rig.ok(Request::SetKbdRgb {
+        rgb: red,
+        save: false,
+    });
     let log = rig.machine.aura_log();
     assert_eq!(log.len(), 6);
     assert_eq!(log[0], feature(HANDSHAKE[0]));
@@ -184,7 +212,10 @@ fn a_controller_that_refuses_feature_reports_gets_output_reports() {
     let mut rig = Rig::started();
     rig.machine.refuse_aura_reports(Some(Transport::Feature));
     let red: KbdRgb = serde_json::from_str(r##"{"mode":"static","color":"#ff0000"}"##).unwrap();
-    rig.ok(Request::SetKbdRgb { rgb: red, save: false });
+    rig.ok(Request::SetKbdRgb {
+        rgb: red,
+        save: false,
+    });
     // The whole sequence, handshake included, went out as output reports.
     let log = rig.machine.aura_log();
     assert_eq!(log.len(), 6, "{log:?}");
@@ -197,7 +228,10 @@ fn a_controller_that_refuses_feature_reports_gets_output_reports() {
     rig.machine.refuse_aura_reports(None);
     rig.machine.clear_aura_log();
     let blue: KbdRgb = serde_json::from_str(r##"{"mode":"static","color":"#0000ff"}"##).unwrap();
-    rig.ok(Request::SetKbdRgb { rgb: blue, save: false });
+    rig.ok(Request::SetKbdRgb {
+        rgb: blue,
+        save: false,
+    });
     let log = rig.machine.aura_log();
     assert_eq!(log.len(), 3, "{log:?}");
     assert!(log.iter().all(|l| l.starts_with("output 5d")), "{log:?}");
@@ -207,7 +241,10 @@ fn a_controller_that_refuses_feature_reports_gets_output_reports() {
     rig.machine.refuse_aura_reports(Some(Transport::Feature));
     let node = rig.fs.resolve("/dev/hidraw0");
     std::fs::remove_file(&node).unwrap();
-    let r = rig.err(Request::SetKbdRgb { rgb: red, save: false });
+    let r = rig.err(Request::SetKbdRgb {
+        rgb: red,
+        save: false,
+    });
     assert!(r.error.unwrap().contains("/dev/hidraw0"));
 }
 
@@ -246,7 +283,8 @@ fn keyboards_without_a_usb_controller_use_the_wmi_attribute() {
     assert_eq!(kbd.rgb_backend, Some(RgbBackend::Wmi));
     assert_eq!(kbd.rgb_device, None);
 
-    let rgb = serde_json::from_str(r##"{"mode":"breathe","color":"#00ff80","speed":"fast"}"##).unwrap();
+    let rgb =
+        serde_json::from_str(r##"{"mode":"breathe","color":"#00ff80","speed":"fast"}"##).unwrap();
     rig.ok(Request::SetKbdRgb { rgb, save: false });
     assert_eq!(rig.get(&format!("{led}/kbd_rgb_mode")), "0 1 0 255 128 2");
     rig.ok(Request::SetKbdRgb { rgb, save: true });
@@ -279,7 +317,10 @@ fn changes_made_outside_kestrel_are_announced_but_not_fought() {
         .set("/sys/class/leds/asus::kbd_backlight/brightness", "1");
     rig.ticks(1);
     assert!(rig.daemon.take_changed());
-    assert_eq!(rig.daemon.status(false).keyboard.unwrap().brightness, Some(1));
+    assert_eq!(
+        rig.daemon.status(false).keyboard.unwrap().brightness,
+        Some(1)
+    );
     rig.ticks(2);
     assert!(!rig.daemon.take_changed(), "announced once");
 
@@ -287,7 +328,11 @@ fn changes_made_outside_kestrel_are_announced_but_not_fought() {
     rig.machine.set(&attr("panel_overdrive"), "0");
     rig.ticks(1);
     assert!(rig.daemon.take_changed());
-    assert!(rig.writes().is_empty(), "observed only: {:?}", rig.short_writes());
+    assert!(
+        rig.writes().is_empty(),
+        "observed only: {:?}",
+        rig.short_writes()
+    );
 }
 
 #[test]
@@ -298,7 +343,10 @@ fn firmware_switches_are_restricted_to_safe_ones() {
         value: 0,
     });
     assert_eq!(rig.short_writes(), vec![w("panel_overdrive", "0")]);
-    assert_eq!(r.status.unwrap().toggle("panel_overdrive").unwrap().value, Some(0));
+    assert_eq!(
+        r.status.unwrap().toggle("panel_overdrive").unwrap().value,
+        Some(0)
+    );
     rig.clear();
     rig.ok(Request::SetAttr {
         name: "panel_overdrive".into(),
@@ -331,9 +379,12 @@ fn firmware_switches_are_restricted_to_safe_ones() {
 #[test]
 fn status_describes_limits_fans_and_sensors() {
     let mut rig = Rig::started();
-    rig.machine.set("/sys/class/hwmon/hwmon5/fan1_input", "2300");
-    rig.machine.set("/sys/class/hwmon/hwmon5/fan2_input", "1900");
-    rig.machine.set("/sys/class/hwmon/hwmon8/temp1_input", "63000");
+    rig.machine
+        .set("/sys/class/hwmon/hwmon5/fan1_input", "2300");
+    rig.machine
+        .set("/sys/class/hwmon/hwmon5/fan2_input", "1900");
+    rig.machine
+        .set("/sys/class/hwmon/hwmon8/temp1_input", "63000");
     let r = rig.ok(Request::Status);
     let status = r.status.unwrap();
 
@@ -348,11 +399,22 @@ fn status_describes_limits_fans_and_sensors() {
             "ppt_pl2_sppt"
         ]
     );
-    let pl2 = status.limits.iter().find(|l| l.name == "ppt_pl2_sppt").unwrap();
-    assert_eq!((pl2.min, pl2.max, pl2.step, pl2.default), (38, 110, 1, Some(110)));
+    let pl2 = status
+        .limits
+        .iter()
+        .find(|l| l.name == "ppt_pl2_sppt")
+        .unwrap();
+    assert_eq!(
+        (pl2.min, pl2.max, pl2.step, pl2.default),
+        (38, 110, 1, Some(110))
+    );
     assert_eq!(pl2.unit, "W");
     assert!(pl2.adjustable);
-    assert_eq!((pl2.current, pl2.applied), (Some(110), None), "default in force");
+    assert_eq!(
+        (pl2.current, pl2.applied),
+        (Some(110), None),
+        "default in force"
+    );
 
     // A custom limit is reported as in force. Once it is dropped the value
     // the kernel reports is the default again, because it was written back.
@@ -435,7 +497,9 @@ fn a_machine_without_asus_interfaces_degrades_gracefully() {
     assert!(status.mode.profiles.is_empty());
 
     for request in [
-        Request::SetMode { name: "Turbo".into() },
+        Request::SetMode {
+            name: "Turbo".into(),
+        },
         Request::NextMode,
         Request::SetBatteryLimit { percent: 80 },
         Request::SetFullCharge { enabled: true },
@@ -458,7 +522,11 @@ fn a_machine_without_asus_interfaces_degrades_gracefully() {
     ] {
         let r = daemon.handle(1, &request);
         assert!(!r.ok, "{request:?}");
-        assert_eq!(r.error_kind, Some(ErrorKind::Unsupported), "{request:?}: {r:?}");
+        assert_eq!(
+            r.error_kind,
+            Some(ErrorKind::Unsupported),
+            "{request:?}: {r:?}"
+        );
     }
     assert!(fs.writes().is_empty());
 }
@@ -476,6 +544,9 @@ fn legacy_attribute_files_are_used_when_armoury_is_absent() {
     });
     assert_eq!(rig.get("/sys/devices/platform/asus-nb-wmi/panel_od"), "0");
     assert!(rig.set_limits(None, &[("nv_temp_target", 80)]).ok);
-    assert_eq!(rig.get("/sys/devices/platform/asus-nb-wmi/nv_temp_target"), "80");
+    assert_eq!(
+        rig.get("/sys/devices/platform/asus-nb-wmi/nv_temp_target"),
+        "80"
+    );
     assert!(!rig.set_limits(None, &[("nv_temp_target", 95)]).ok);
 }

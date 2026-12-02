@@ -53,9 +53,7 @@ impl PowerSupplies {
 
     /// Short name of the battery device (for example `BAT1`).
     pub fn battery_name(&self) -> Option<&str> {
-        self.battery
-            .as_deref()
-            .and_then(|d| d.rsplit('/').next())
+        self.battery.as_deref().and_then(|d| d.rsplit('/').next())
     }
 
     /// Whether the machine runs on external power. `None` when it cannot be
@@ -197,7 +195,11 @@ mod tests {
         assert_eq!(ps.battery(&fs).unwrap().power_w, Some(24.0));
 
         // power_now wins when present.
-        std::fs::write(dir.path().join("sys/class/power_supply/BAT1/power_now"), "30000000").unwrap();
+        std::fs::write(
+            dir.path().join("sys/class/power_supply/BAT1/power_now"),
+            "30000000",
+        )
+        .unwrap();
         assert_eq!(ps.battery(&fs).unwrap().power_w, Some(30.0));
     }
 

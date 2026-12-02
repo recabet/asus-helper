@@ -66,7 +66,10 @@ fn wait_for<T>(client: &mut Client, mut pick: impl FnMut(ServerMsg) -> Option<T>
 #[test]
 fn socket_is_group_accessible_only() {
     let served = serve();
-    let mode = std::fs::metadata(&served.socket).unwrap().permissions().mode();
+    let mode = std::fs::metadata(&served.socket)
+        .unwrap()
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o777, 0o660);
 }
 
@@ -80,7 +83,10 @@ fn requests_and_responses_round_trip() {
 
     let status = c.call(Request::Status).unwrap().status.unwrap();
     assert_eq!(status.mode.active, "Balanced");
-    assert_eq!(status.model.as_deref(), Some("ROG Zephyrus G16 GU605CR_GU605CR"));
+    assert_eq!(
+        status.model.as_deref(),
+        Some("ROG Zephyrus G16 GU605CR_GU605CR")
+    );
 
     let r = c
         .call(Request::SetMode {
@@ -111,7 +117,9 @@ fn requests_and_responses_round_trip() {
         .request(Request::SetFanCurve {
             mode: None,
             fan: Fan::Cpu,
-            curve: "30:0,40:0,50:0,60:5,70:10,80:15,90:20,100:30".parse().unwrap(),
+            curve: "30:0,40:0,50:0,60:5,70:10,80:15,90:20,100:30"
+                .parse()
+                .unwrap(),
             force: false,
         })
         .unwrap();
@@ -165,7 +173,11 @@ fn the_wire_format_is_plain_json_lines() {
     assert!(v["error"].is_string());
 
     // Garbage is answered with an error and the connection survives.
-    for bad in ["this is not json", r#"{"id":1,"cmd":"launch_missiles"}"#, r#"{"cmd":"set_mode"}"#] {
+    for bad in [
+        "this is not json",
+        r#"{"id":1,"cmd":"launch_missiles"}"#,
+        r#"{"cmd":"set_mode"}"#,
+    ] {
         let v = ask(bad);
         assert_eq!(v["type"], "response", "{bad}");
         assert_eq!(v["ok"], false, "{bad}");
@@ -178,9 +190,7 @@ fn the_wire_format_is_plain_json_lines() {
 fn subscribers_are_told_about_changes_made_by_others() {
     let served = serve();
     let mut watcher = client(&served);
-    let first = watcher
-        .call(Request::Subscribe { sensors: false })
-        .unwrap();
+    let first = watcher.call(Request::Subscribe { sensors: false }).unwrap();
     assert_eq!(first.status.unwrap().mode.active, "Balanced");
 
     let mut other = client(&served);
@@ -240,7 +250,9 @@ fn sensor_events_go_only_to_those_who_asked() {
     assert_eq!(sensors.cpu_temp, Some(58.0));
     assert_eq!(sensors.ac_online, Some(true));
     // And they keep coming.
-    wait_for(&mut live, |msg| matches!(msg, ServerMsg::Sensors { .. }).then_some(()));
+    wait_for(&mut live, |msg| {
+        matches!(msg, ServerMsg::Sensors { .. }).then_some(())
+    });
 
     quiet
         .set_read_timeout(Some(Duration::from_millis(250)))
@@ -264,10 +276,7 @@ fn in_process_changes_reach_subscribers_too() {
     watcher.call(Request::Subscribe { sensors: false }).unwrap();
     // What the resume watcher does: act on the daemon directly.
     served.server.with_daemon(|daemon| {
-        let r = daemon.handle(
-            1,
-            &Request::SetBatteryLimit { percent: 70 },
-        );
+        let r = daemon.handle(1, &Request::SetBatteryLimit { percent: 70 });
         assert!(r.ok);
     });
     let status = wait_for(&mut watcher, |msg| match msg {

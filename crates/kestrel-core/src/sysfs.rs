@@ -176,7 +176,8 @@ impl SysFs {
             hook.before_write(self, path, value)
                 .map_err(|e| Error::io(path, e))?;
         }
-        self.raw_write(path, value).map_err(|e| Error::io(path, e))?;
+        self.raw_write(path, value)
+            .map_err(|e| Error::io(path, e))?;
         if let Some(log) = &self.log {
             log.lock()
                 .unwrap_or_else(|p| p.into_inner())

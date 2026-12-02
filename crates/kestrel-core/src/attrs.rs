@@ -159,8 +159,16 @@ const LEGACY_ATTRS: &[(&str, &str, LegacyKind)] = &[
     ("ppt_pl2_sppt", "ppt_pl2_sppt", LegacyKind::Int(5, 250)),
     ("ppt_fppt", "ppt_pl3_fppt", LegacyKind::Int(5, 250)),
     ("ppt_apu_sppt", "ppt_apu_sppt", LegacyKind::Int(5, 130)),
-    ("ppt_platform_sppt", "ppt_platform_sppt", LegacyKind::Int(5, 130)),
-    ("nv_dynamic_boost", "nv_dynamic_boost", LegacyKind::Int(5, 25)),
+    (
+        "ppt_platform_sppt",
+        "ppt_platform_sppt",
+        LegacyKind::Int(5, 130),
+    ),
+    (
+        "nv_dynamic_boost",
+        "nv_dynamic_boost",
+        LegacyKind::Int(5, 25),
+    ),
     ("nv_temp_target", "nv_temp_target", LegacyKind::Int(75, 87)),
     ("dgpu_disable", DGPU_DISABLE, LegacyKind::Bool),
     ("gpu_mux_mode", GPU_MUX_MODE, LegacyKind::Bool),

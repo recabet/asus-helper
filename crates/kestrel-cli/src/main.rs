@@ -505,9 +505,9 @@ fn execute(cli: Cli) -> Result<(), Failure> {
             }
             FanCmd::Default { fan } => {
                 let response = s.call(Request::DefaultFanCurve { fan })?;
-                let curve = response.curve.ok_or_else(|| {
-                    ClientError::Protocol("the daemon sent no curve".to_string())
-                })?;
+                let curve = response
+                    .curve
+                    .ok_or_else(|| ClientError::Protocol("the daemon sent no curve".to_string()))?;
                 println!("{curve}");
             }
         },

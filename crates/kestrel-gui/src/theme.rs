@@ -82,7 +82,10 @@ mod tests {
 
     #[test]
     fn text_contrast_follows_the_fill() {
-        assert_eq!(text_on(Color32::from_rgb(250, 240, 120)), Color32::from_rgb(0x10, 0x12, 0x16));
+        assert_eq!(
+            text_on(Color32::from_rgb(250, 240, 120)),
+            Color32::from_rgb(0x10, 0x12, 0x16)
+        );
         assert_eq!(text_on(Color32::from_rgb(40, 60, 200)), Color32::WHITE);
     }
 }

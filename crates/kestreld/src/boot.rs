@@ -111,7 +111,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let machine = FakeMachine::create(dir.path()).unwrap();
         let started = Instant::now();
-        assert!(wait_with(&machine.plain_fs(), Duration::from_secs(10), FAST));
+        assert!(wait_with(
+            &machine.plain_fs(),
+            Duration::from_secs(10),
+            FAST
+        ));
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
@@ -145,7 +149,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notify");
         let receiver = UnixDatagram::bind(&path).unwrap();
-        receiver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         notify_ready(path.as_os_str()).unwrap();
         let mut buf = [0u8; 32];
         let n = receiver.recv(&mut buf).unwrap();
@@ -157,7 +163,9 @@ mod tests {
         let name = format!("kestrel-test-notify-{}", std::process::id());
         let addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
         let receiver = UnixDatagram::bind_addr(&addr).unwrap();
-        receiver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         notify_ready(OsStr::new(&format!("@{name}"))).unwrap();
         let mut buf = [0u8; 32];
         let n = receiver.recv(&mut buf).unwrap();

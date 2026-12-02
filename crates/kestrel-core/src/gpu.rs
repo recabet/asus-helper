@@ -327,7 +327,9 @@ pub fn plan_transition(
         }
         GpuMode::Eco => {
             if !hw.can_eco() {
-                return Err(Error::Unsupported("Eco mode (no dgpu_disable switch)".into()));
+                return Err(Error::Unsupported(
+                    "Eco mode (no dgpu_disable switch)".into(),
+                ));
             }
             // Also cancels a pending switch to Ultimate.
             set_mux(&mut plan, MUX_HYBRID);
@@ -499,7 +501,17 @@ mod tests {
         let nodes = dgpu.drm_nodes(&fs);
         assert!(find_gpu_holders(&fs, &nodes).is_empty());
 
-        m.add_process(812, "Hyprland", &["/dev/dri/card1", "/dev/dri/card0", "/dev/nvidiactl", "/dev/nvidia0", "/dev/nvidia0"]);
+        m.add_process(
+            812,
+            "Hyprland",
+            &[
+                "/dev/dri/card1",
+                "/dev/dri/card0",
+                "/dev/nvidiactl",
+                "/dev/nvidia0",
+                "/dev/nvidia0",
+            ],
+        );
         m.add_process(900, "alacritty", &["/dev/dri/renderD128", "/dev/pts/0"]);
         m.add_process(1203, "python", &["/dev/nvidia-uvm", "/tmp/x"]);
         m.add_process(77, "steam", &["/dev/dri/renderD129"]);
@@ -768,9 +780,6 @@ mod tests {
             "/sys/bus/pci/devices/0000:01:00.0/power/runtime_status",
             "active",
         );
-        assert_eq!(
-            query_telemetry(&fs, &dgpu).unwrap().temp_c,
-            Some(62.0)
-        );
+        assert_eq!(query_telemetry(&fs, &dgpu).unwrap().temp_c, Some(62.0));
     }
 }

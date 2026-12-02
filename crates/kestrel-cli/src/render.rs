@@ -138,7 +138,11 @@ pub fn gpu(gpu: &GpuStatus) -> String {
 /// Value and remarks for one limit. For the active mode the value is what
 /// the kernel reports as being in force; for another mode it is what that
 /// mode would set.
-fn limit_value(limit: &LimitInfo, mode: Option<&ModeConfig>, active: bool) -> (String, Vec<String>) {
+fn limit_value(
+    limit: &LimitInfo,
+    mode: Option<&ModeConfig>,
+    active: bool,
+) -> (String, Vec<String>) {
     let custom = mode.and_then(|m| m.limits.get(&limit.name)).copied();
     let with_unit = |v: i64| format!("{v} {}", limit.unit).trim_end().to_string();
     if !limit.adjustable {
@@ -444,12 +448,18 @@ mod tests {
     #[test]
     fn the_active_mode_shows_what_the_kernel_reports() {
         let at = |current| limit(Some(current), true);
-        assert_eq!(shown(&at(85), None, true), ("85 W".into(), "30..85, default".into()));
+        assert_eq!(
+            shown(&at(85), None, true),
+            ("85 W".into(), "30..85, default".into())
+        );
         assert_eq!(
             shown(&at(40), None, true),
             ("40 W".into(), "30..85, default 85 W".into())
         );
-        assert_eq!(shown(&at(40), Some(40), true), ("40 W".into(), "30..85, custom".into()));
+        assert_eq!(
+            shown(&at(40), Some(40), true),
+            ("40 W".into(), "30..85, custom".into())
+        );
         assert_eq!(
             shown(&at(85), Some(40), true),
             ("85 W".into(), "30..85, custom 40 W not in force".into())
@@ -459,8 +469,14 @@ mod tests {
     #[test]
     fn other_modes_show_what_they_would_set() {
         let now = limit(Some(40), true);
-        assert_eq!(shown(&now, Some(60), false), ("60 W".into(), "30..85, custom".into()));
-        assert_eq!(shown(&now, None, false), ("85 W".into(), "30..85, default".into()));
+        assert_eq!(
+            shown(&now, Some(60), false),
+            ("60 W".into(), "30..85, custom".into())
+        );
+        assert_eq!(
+            shown(&now, None, false),
+            ("85 W".into(), "30..85, default".into())
+        );
     }
 
     #[test]

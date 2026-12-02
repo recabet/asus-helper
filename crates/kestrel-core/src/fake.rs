@@ -58,9 +58,9 @@ const AURA_NODE: &str = "hidraw0";
 const AURA_DESCRIPTOR: &[u8] = include_bytes!("../fixtures/aura_0b05_19b6.hid");
 /// Start of the touchpad's descriptor: a HID device without lighting.
 const TOUCHPAD_DESCRIPTOR: &[u8] = &[
-    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19,
-    0x01, 0x29, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02, 0x95, 0x06,
-    0x81, 0x03, 0xc0, 0xc0,
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01,
+    0x29, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02, 0x95, 0x06, 0x81, 0x03,
+    0xc0, 0xc0,
 ];
 
 /// Factory fan curves per profile: `(temperatures, duty percent)` for the
@@ -181,7 +181,9 @@ impl FakeFirmware {
                 return Err(errno(EINVAL));
             }
         } else {
-            let allowed = fs.read_opt(&format!("{dir}/possible_values")).unwrap_or_default();
+            let allowed = fs
+                .read_opt(&format!("{dir}/possible_values"))
+                .unwrap_or_default();
             if !allowed.split(';').any(|v| v.trim() == value.to_string()) {
                 return Err(errno(EINVAL));
             }
@@ -215,7 +217,11 @@ impl FakeFirmware {
             };
         }
         // Curve points are stored as u8.
-        value.trim().parse::<u8>().map(|_| ()).map_err(|_| errno(EINVAL))
+        value
+            .trim()
+            .parse::<u8>()
+            .map(|_| ())
+            .map_err(|_| errno(EINVAL))
     }
 
     fn ints(value: &str) -> Option<Vec<i64>> {
@@ -322,7 +328,10 @@ impl WriteHook for FakeFirmware {
         {
             let stash = fs.resolve(PCI_STASH);
             let _ = fs::create_dir_all(&stash);
-            let _ = fs::rename(fs.resolve(&format!("{PCI_DEVICES}/{addr}")), stash.join(addr));
+            let _ = fs::rename(
+                fs.resolve(&format!("{PCI_DEVICES}/{addr}")),
+                stash.join(addr),
+            );
             return;
         }
         if path == PCI_RESCAN {
@@ -507,7 +516,14 @@ impl FakeMachine {
 
     /// Add a HID device with its hidraw node. The node is a plain file that
     /// collects the reports sent to it, one line each.
-    pub fn add_hid_device(&self, node: &str, vendor: u16, product: u16, name: &str, descriptor: &[u8]) {
+    pub fn add_hid_device(
+        &self,
+        node: &str,
+        vendor: u16,
+        product: u16,
+        name: &str,
+        descriptor: &[u8],
+    ) {
         let dir = format!("{HIDRAW_CLASS}/{node}/device");
         self.set(
             &format!("{dir}/uevent"),
@@ -796,11 +812,22 @@ impl FakeMachine {
             "ITE Tech. Inc. ITE Device(8910)",
             AURA_DESCRIPTOR,
         );
-        self.add_hid_device("hidraw1", 0x2808, 0x0219, "ASUF1209:00 2808:0219", TOUCHPAD_DESCRIPTOR);
+        self.add_hid_device(
+            "hidraw1",
+            0x2808,
+            0x0219,
+            "ASUF1209:00 2808:0219",
+            TOUCHPAD_DESCRIPTOR,
+        );
 
         // PCI: Intel iGPU, NVIDIA dGPU with its HDMI audio function
         self.set(PCI_RESCAN, "");
-        self.pci_device("0000:00:02.0", "0x8086", "0x030000", &["card1", "renderD128"])?;
+        self.pci_device(
+            "0000:00:02.0",
+            "0x8086",
+            "0x030000",
+            &["card1", "renderD128"],
+        )?;
         self.pci_device(DGPU_ADDR, "0x10de", "0x030000", &["card0", "renderD129"])?;
         self.pci_device(DGPU_AUDIO_ADDR, "0x10de", "0x040300", &[])?;
 
@@ -830,11 +857,19 @@ mod tests {
     #[test]
     fn profile_write_disables_custom_curves() {
         let (_d, _m, fs) = machine();
-        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "1").unwrap();
-        fs.write(&format!("{HWMON_CURVES_DIR}/pwm2_enable"), "1").unwrap();
+        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "1")
+            .unwrap();
+        fs.write(&format!("{HWMON_CURVES_DIR}/pwm2_enable"), "1")
+            .unwrap();
         fs.write(PLATFORM_PROFILE, "performance").unwrap();
-        assert_eq!(fs.read(&format!("{HWMON_CURVES_DIR}/pwm1_enable")).unwrap(), "2");
-        assert_eq!(fs.read(&format!("{HWMON_CURVES_DIR}/pwm2_enable")).unwrap(), "2");
+        assert_eq!(
+            fs.read(&format!("{HWMON_CURVES_DIR}/pwm1_enable")).unwrap(),
+            "2"
+        );
+        assert_eq!(
+            fs.read(&format!("{HWMON_CURVES_DIR}/pwm2_enable")).unwrap(),
+            "2"
+        );
         assert_eq!(
             fs.write(PLATFORM_PROFILE, "ludicrous").unwrap_err().errno(),
             Some(EINVAL)
@@ -850,11 +885,13 @@ mod tests {
         fs.write(&format!("{ARMOURY_DIR}/nv_temp_target/current_value"), "80")
             .unwrap();
 
-        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "1").unwrap();
+        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "1")
+            .unwrap();
         fs.write(&pl1, "50").unwrap();
         assert_eq!(fs.write(&pl1, "20").unwrap_err().errno(), Some(EINVAL));
 
-        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "2").unwrap();
+        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "2")
+            .unwrap();
         assert!(fs.write(&pl1, "55").is_err());
         m.firmware().set_requires_fan_curve(false);
         fs.write(&pl1, "55").unwrap();
@@ -864,12 +901,15 @@ mod tests {
     fn enable_three_loads_profile_defaults_and_resets_everything() {
         let (_d, m, fs) = machine();
         let point = format!("{HWMON_CURVES_DIR}/pwm1_auto_point2_temp");
-        fs.write(&format!("{HWMON_CURVES_DIR}/pwm2_enable"), "1").unwrap();
+        fs.write(&format!("{HWMON_CURVES_DIR}/pwm2_enable"), "1")
+            .unwrap();
         fs.write(&point, "40").unwrap();
         fs.write(PLATFORM_PROFILE, "balanced").unwrap();
-        fs.write(&format!("{HWMON_CURVES_DIR}/pwm2_enable"), "1").unwrap();
+        fs.write(&format!("{HWMON_CURVES_DIR}/pwm2_enable"), "1")
+            .unwrap();
 
-        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "3").unwrap();
+        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "3")
+            .unwrap();
         assert_eq!(m.get(&point), "50", "balanced default");
         assert_eq!(m.get(&format!("{HWMON_CURVES_DIR}/pwm1_enable")), "2");
         assert_eq!(
@@ -882,12 +922,15 @@ mod tests {
     #[test]
     fn curve_enable_validates_like_the_kernel() {
         let (_d, _m, fs) = machine();
-        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_auto_point3_pwm"), "1").unwrap();
+        fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_auto_point3_pwm"), "1")
+            .unwrap();
         let err = fs
             .write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "1")
             .unwrap_err();
         assert_eq!(err.errno(), Some(EINVAL));
-        assert!(fs.write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "7").is_err());
+        assert!(fs
+            .write(&format!("{HWMON_CURVES_DIR}/pwm1_enable"), "7")
+            .is_err());
         assert!(fs
             .write(&format!("{HWMON_CURVES_DIR}/pwm1_auto_point3_pwm"), "300")
             .is_err());
@@ -915,7 +958,8 @@ mod tests {
     fn pci_remove_and_rescan_move_the_device() {
         let (d, _m, fs) = machine();
         let dev = d.path().join("sys/bus/pci/devices").join(DGPU_ADDR);
-        fs.write(&format!("{PCI_DEVICES}/{DGPU_ADDR}/remove"), "1").unwrap();
+        fs.write(&format!("{PCI_DEVICES}/{DGPU_ADDR}/remove"), "1")
+            .unwrap();
         assert!(!dev.exists());
 
         // While the firmware keeps the dGPU off, a rescan finds nothing.
@@ -932,10 +976,17 @@ mod tests {
     #[test]
     fn miscellaneous_range_checks() {
         let (_d, _m, fs) = machine();
-        assert!(fs.write(&format!("{BAT_DIR}/charge_control_end_threshold"), "101").is_err());
+        assert!(fs
+            .write(&format!("{BAT_DIR}/charge_control_end_threshold"), "101")
+            .is_err());
         assert!(fs.write(&format!("{KBD_LED}/brightness"), "4").is_err());
-        assert!(fs.write(&format!("{KBD_LED}/kbd_rgb_mode"), "2 0 0 0 0 0").is_err());
-        assert!(fs.write(&format!("{KBD_LED}/kbd_rgb_mode"), "1 0 255 0 0").is_err());
-        fs.write(&format!("{KBD_LED}/kbd_rgb_mode"), "1 0 255 0 0 1").unwrap();
+        assert!(fs
+            .write(&format!("{KBD_LED}/kbd_rgb_mode"), "2 0 0 0 0 0")
+            .is_err());
+        assert!(fs
+            .write(&format!("{KBD_LED}/kbd_rgb_mode"), "1 0 255 0 0")
+            .is_err());
+        fs.write(&format!("{KBD_LED}/kbd_rgb_mode"), "1 0 255 0 0 1")
+            .unwrap();
     }
 }

@@ -499,7 +499,10 @@ impl FanControl {
     }
 
     fn write_enable(&self, fs: &SysFs, fan: Fan, value: u8) -> Result<()> {
-        fs.write(&self.enable_path(fan).unwrap_or_default(), &value.to_string())
+        fs.write(
+            &self.enable_path(fan).unwrap_or_default(),
+            &value.to_string(),
+        )
     }
 }
 
@@ -542,7 +545,8 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(fancy, curve);
-        let raw = FanCurve::parse_pwm("30:0,40:13,50:26,60:51,70:90,80:141,90:166,100:255").unwrap();
+        let raw =
+            FanCurve::parse_pwm("30:0,40:13,50:26,60:51,70:90,80:141,90:166,100:255").unwrap();
         assert_eq!(raw, curve);
     }
 
@@ -691,7 +695,10 @@ mod tests {
 
         // Firmware default as the kernel reports it (PWM units).
         let default = fans.read_curve(&fs, Fan::Cpu).unwrap();
-        assert_eq!(default.to_string(), "0:1,58:6,62:10,66:17,70:24,74:33,78:42,82:51");
+        assert_eq!(
+            default.to_string(),
+            "0:1,58:6,62:10,66:17,70:24,74:33,78:42,82:51"
+        );
     }
 
     #[test]

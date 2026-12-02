@@ -160,10 +160,13 @@ impl Drop for ServerHandle {
 
 /// Look up a group id in `/etc/group`.
 fn group_id(name: &str) -> Option<u32> {
-    fs::read_to_string("/etc/group").ok()?.lines().find_map(|line| {
-        let mut parts = line.split(':');
-        (parts.next()? == name).then(|| parts.nth(1)?.parse().ok())?
-    })
+    fs::read_to_string("/etc/group")
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let mut parts = line.split(':');
+            (parts.next()? == name).then(|| parts.nth(1)?.parse().ok())?
+        })
 }
 
 fn bind_socket(opts: &ServerOptions) -> io::Result<UnixListener> {
@@ -236,9 +239,7 @@ pub fn start(mut daemon: Daemon, opts: ServerOptions) -> io::Result<ServerHandle
                     std::thread::sleep(tick);
                     let mut daemon = lock(&shared.daemon);
                     daemon.tick();
-                    let sensors = shared
-                        .wants_sensors()
-                        .then(|| daemon.sensors(false));
+                    let sensors = shared.wants_sensors().then(|| daemon.sensors(false));
                     shared.broadcast_if_changed(daemon);
                     if let Some(sensors) = sensors {
                         shared.broadcast(&ServerMsg::Sensors { sensors }, true);

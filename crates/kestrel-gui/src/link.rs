@@ -198,7 +198,10 @@ fn subscribe_loop(inner: &Inner, sensors: bool) {
                         }
                         (inner.wake)();
                     };
-                    set_disconnected(inner, format!("Lost the connection to the daemon ({error})"));
+                    set_disconnected(
+                        inner,
+                        format!("Lost the connection to the daemon ({error})"),
+                    );
                 }
                 Err(e) => set_disconnected(inner, e.to_string()),
             },
@@ -235,7 +238,10 @@ fn request_loop(inner: &Inner) {
                 new.set_read_timeout(Some(REQUEST_TIMEOUT))?;
                 client = Some(new);
             }
-            client.as_mut().expect("connected above").request(job.request)
+            client
+                .as_mut()
+                .expect("connected above")
+                .request(job.request)
         })();
 
         {

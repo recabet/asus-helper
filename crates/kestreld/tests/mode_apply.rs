@@ -60,7 +60,10 @@ fn startup_only_sets_the_profile_by_default() {
     assert_eq!(rig.short_writes(), vec![w("platform_profile", "balanced")]);
     let status = rig.daemon.status(false);
     assert_eq!(status.mode.active, "Balanced");
-    assert_eq!(status.model.as_deref(), Some("ROG Zephyrus G16 GU605CR_GU605CR"));
+    assert_eq!(
+        status.model.as_deref(),
+        Some("ROG Zephyrus G16 GU605CR_GU605CR")
+    );
 }
 
 #[test]
@@ -210,7 +213,10 @@ fn cpu_limits_fall_back_to_default_fan_curves_when_the_kernel_demands_one() {
 #[test]
 fn gpu_limits_alone_need_no_fan_curve() {
     let mut rig = Rig::started();
-    assert!(rig.set_limits(None, &[("nv_temp_target", 80), ("nv_dynamic_boost", 15)]).ok);
+    assert!(
+        rig.set_limits(None, &[("nv_temp_target", 80), ("nv_dynamic_boost", 15)])
+            .ok
+    );
     assert_eq!(
         rig.short_writes(),
         vec![w("nv_dynamic_boost", "15"), w("nv_temp_target", "80")]
@@ -327,9 +333,10 @@ fn following_external_changes_can_be_disabled() {
 #[test]
 fn power_source_change_switches_mode_and_respects_battery_ranges() {
     let mut rig = Rig::started();
-    assert!(rig
-        .set_limits(Some("Silent"), &[("ppt_pl1_spl", 35), ("nv_tgp", 90)])
-        .ok);
+    assert!(
+        rig.set_limits(Some("Silent"), &[("ppt_pl1_spl", 35), ("nv_tgp", 90)])
+            .ok
+    );
     rig.ok(Request::SetAutoMode {
         enabled: true,
         on_ac: Some("turbo".into()),
@@ -342,11 +349,17 @@ fn power_source_change_switches_mode_and_respects_battery_ranges() {
     rig.clear();
     rig.machine.set_ac(false);
     rig.ticks(1);
-    assert!(rig.writes().is_empty(), "one sample is not enough (debounce)");
+    assert!(
+        rig.writes().is_empty(),
+        "one sample is not enough (debounce)"
+    );
     rig.ticks(1);
 
     let mut expected = vec![w("platform_profile", "quiet")];
-    expected.extend(default_curve_activation(QUIET_CPU_DEFAULT, QUIET_GPU_DEFAULT));
+    expected.extend(default_curve_activation(
+        QUIET_CPU_DEFAULT,
+        QUIET_GPU_DEFAULT,
+    ));
     // nv_tgp has no range on battery for this model: skipped, not an error.
     expected.push(w("ppt_pl1_spl", "35"));
     assert_eq!(rig.short_writes(), expected);
@@ -420,7 +433,10 @@ fn resume_reapplies_everything() {
     let reports = rig.machine.aura_reports();
     assert_eq!(reports.len(), 6);
     assert_eq!(&reports[0][..2], &[0x5d, 0xb9]);
-    assert_eq!(&reports[3][..8], &[0x5d, 0xb3, 0x00, 0x00, 0xff, 0x00, 0x00, 0xeb]);
+    assert_eq!(
+        &reports[3][..8],
+        &[0x5d, 0xb3, 0x00, 0x00, 0xff, 0x00, 0x00, 0xeb]
+    );
 }
 
 #[test]
@@ -463,7 +479,9 @@ fn unsafe_fan_curves_need_force() {
     let r = rig.request(Request::SetFanCurve {
         mode: None,
         fan: Fan::Cpu,
-        curve: "30:0,40:5,40:10,60:20,70:35,80:55,90:65,100:100".parse().unwrap(),
+        curve: "30:0,40:5,40:10,60:20,70:35,80:55,90:65,100:100"
+            .parse()
+            .unwrap(),
         force: true,
     });
     assert_eq!(r.error_kind, Some(ErrorKind::Invalid));
@@ -551,8 +569,18 @@ fn custom_modes_can_be_created_cycled_and_removed() {
     assert_eq!(status.mode.active, "Balanced");
     assert_eq!(status.mode.auto.on_ac, None);
     assert_eq!(rig.get(PROFILE), "balanced");
-    assert!(!rig.request(Request::DeleteMode { name: "Turbo".into() }).ok);
-    assert!(!rig.request(Request::SetMode { name: "Gaming".into() }).ok);
+    assert!(
+        !rig.request(Request::DeleteMode {
+            name: "Turbo".into()
+        })
+        .ok
+    );
+    assert!(
+        !rig.request(Request::SetMode {
+            name: "Gaming".into()
+        })
+        .ok
+    );
 }
 
 #[test]
@@ -583,7 +611,10 @@ fn unreadable_configuration_is_kept_and_defaults_are_used() {
     rig.restart();
     assert_eq!(rig.daemon.config().active_mode, "Balanced");
     let status = rig.daemon.status(false);
-    assert!(status.notices.iter().any(|n| n.contains("could not be read")));
+    assert!(status
+        .notices
+        .iter()
+        .any(|n| n.contains("could not be read")));
     assert_eq!(
         std::fs::read_to_string(rig.config_path().with_extension("toml.invalid")).unwrap(),
         "active_mode = [broken"

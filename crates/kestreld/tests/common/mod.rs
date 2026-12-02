@@ -109,7 +109,12 @@ impl Rig {
         })
     }
 
-    pub fn set_curve(&mut self, mode: Option<&str>, fan: kestrel_core::fan::Fan, curve: &str) -> Response {
+    pub fn set_curve(
+        &mut self,
+        mode: Option<&str>,
+        fan: kestrel_core::fan::Fan,
+        curve: &str,
+    ) -> Response {
         self.request(Request::SetFanCurve {
             mode: mode.map(str::to_string),
             fan,
@@ -165,7 +170,11 @@ pub fn short(path: &str) -> String {
             .to_string();
     }
     if path.ends_with("/remove") {
-        let addr = path.trim_end_matches("/remove").rsplit('/').next().unwrap_or("");
+        let addr = path
+            .trim_end_matches("/remove")
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
         return format!("remove {addr}");
     }
     path.rsplit('/').next().unwrap_or(path).to_string()

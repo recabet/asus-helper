@@ -72,14 +72,16 @@ fn notify_ready() {
         return;
     };
     if let Err(e) = kestreld::boot::notify_ready(&socket) {
-        warn!("could not notify systemd at {}: {e}", socket.to_string_lossy());
+        warn!(
+            "could not notify systemd at {}: {e}",
+            socket.to_string_lossy()
+        );
     }
 }
 
 /// Paths and filesystem handle for `--simulate`.
 fn simulated(dir: &std::path::Path) -> anyhow::Result<SysFs> {
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("cannot create {}", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let dir = dir
         .canonicalize()
         .with_context(|| format!("cannot resolve {}", dir.display()))?;

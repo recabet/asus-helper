@@ -10,7 +10,10 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kestrel_core::attrs::{is_ppt, AttrKind, FwAttrs, Written, DGPU_DISABLE, GPU_MUX_MODE, USER_TOGGLES};
+use kestrel_core::attrs::{
+    is_ppt, AttrKind, FwAttrs, Written, DGPU_DISABLE, GPU_MUX_MODE, USER_TOGGLES,
+};
+use kestrel_core::aura::Transport;
 use kestrel_core::config::{validate_mode_name, Config, ModeConfig, DEFAULT_MODE, MAX_MODES};
 use kestrel_core::error::{Error, ErrorKind, Result, EBUSY};
 use kestrel_core::fan::{Fan, FanControl, FanCurve};
@@ -22,7 +25,6 @@ use kestrel_core::ipc::{
     BatteryStatus, DgpuStatus, FanStatus, GpuStatus, KeyboardStatus, LimitInfo, ModeStatus,
     Request, Response, Sensors, Status, ToggleInfo,
 };
-use kestrel_core::aura::Transport;
 use kestrel_core::keyboard::{KbdRgb, Keyboard, RgbWrite};
 use kestrel_core::power::{validate_charge_limit, PowerSupplies};
 use kestrel_core::profile::{PlatformProfile, Profile};
@@ -809,7 +811,9 @@ impl Daemon {
 
     fn note_fan_curve_requirement(&mut self) {
         if self.detected_needs_fan_curve != Some(true) {
-            info!("the kernel only accepts CPU power limits with an active fan curve on this model");
+            info!(
+                "the kernel only accepts CPU power limits with an active fan curve on this model"
+            );
             self.detected_needs_fan_curve = Some(true);
         }
     }
@@ -1081,7 +1085,10 @@ impl Daemon {
                 }
             }
         }
-        Ok((Some(format!("Limits for {target} reset to their defaults")), report))
+        Ok((
+            Some(format!("Limits for {target} reset to their defaults")),
+            report,
+        ))
     }
 
     fn set_fan_curve(
@@ -1104,7 +1111,9 @@ impl Daemon {
             Ok(()) => false,
             Err(e) if force => {
                 warn!(fan = %fan, %curve, "unsafe fan curve accepted with force");
-                report.warnings.push(format!("safety guard overridden: {e}"));
+                report
+                    .warnings
+                    .push(format!("safety guard overridden: {e}"));
                 true
             }
             Err(e) => return Err(e),
@@ -1199,7 +1208,11 @@ impl Daemon {
         let message;
         if let Some(existing) = self.config.mode_mut(name) {
             existing.base = base;
-            message = format!("Mode {} now uses the {} profile", existing.name, base.label());
+            message = format!(
+                "Mode {} now uses the {} profile",
+                existing.name,
+                base.label()
+            );
         } else {
             if self.config.modes.len() >= MAX_MODES {
                 return Err(Error::invalid(format!(
@@ -1396,7 +1409,10 @@ impl Daemon {
                     "the dGPU is powered up and in use; close the programs using it first".into(),
                 ));
             }
-            let nodes = dgpu.as_ref().map(|d| d.drm_nodes(&self.fs)).unwrap_or_default();
+            let nodes = dgpu
+                .as_ref()
+                .map(|d| d.drm_nodes(&self.fs))
+                .unwrap_or_default();
             let holders = find_gpu_holders(&self.fs, &nodes);
             if !holders.is_empty() {
                 let list = describe_holders(&holders);
@@ -1426,7 +1442,10 @@ impl Daemon {
                 target.label()
             ))
         } else if plan.reboot_required {
-            Some(format!("Reboot required to finish switching to {}", target.label()))
+            Some(format!(
+                "Reboot required to finish switching to {}",
+                target.label()
+            ))
         } else {
             None
         })
@@ -1484,7 +1503,9 @@ impl Daemon {
         // Reject modes this machine cannot do before remembering them.
         plan_transition(&hw, self.gpu.boot_mux, mode.resolve(self.ac_online()), None)?;
         if mode == GpuMode::Optimized && !hw.can_eco() {
-            return Err(Error::Unsupported("Optimized mode (no dgpu_disable switch)".into()));
+            return Err(Error::Unsupported(
+                "Optimized mode (no dgpu_disable switch)".into(),
+            ));
         }
 
         let mut report = Report::default();
@@ -1594,7 +1615,9 @@ impl Daemon {
         if let Some(state) = &self.config.keyboard.rgb_state {
             if kbd.has_rgb_state {
                 if let Err(e) = kbd.set_rgb_state(&self.fs, state) {
-                    report.warnings.push(format!("keyboard lighting states: {e}"));
+                    report
+                        .warnings
+                        .push(format!("keyboard lighting states: {e}"));
                 }
             }
         }
@@ -1649,7 +1672,9 @@ impl Daemon {
             } else {
                 "it is not a switch Kestrel exposes"
             };
-            return Err(Error::invalid(format!("{name} cannot be set directly: {hint}")));
+            return Err(Error::invalid(format!(
+                "{name} cannot be set directly: {hint}"
+            )));
         }
         let attr = self
             .hw
@@ -1658,10 +1683,12 @@ impl Daemon {
             .ok_or_else(|| Error::Unsupported(name.to_string()))?;
         let label = attr.label().0;
         let mut report = Report::default();
-        if let Written::Mismatch { read_back } = self.hw.attrs.write(&self.fs, name, value, false)? {
-            report
-                .warnings
-                .push(format!("{name}: wrote {value} but the kernel reports {read_back}"));
+        if let Written::Mismatch { read_back } =
+            self.hw.attrs.write(&self.fs, name, value, false)?
+        {
+            report.warnings.push(format!(
+                "{name}: wrote {value} but the kernel reports {read_back}"
+            ));
         }
         Ok((Some(format!("{label}: {value}")), report))
     }
@@ -1900,9 +1927,7 @@ impl Daemon {
         let profile = self.current_profile();
         let fans = Fan::ALL
             .into_iter()
-            .filter(|f| {
-                self.hw.fans.has_tachometer(fs, *f) || self.hw.fans.supports_curve(fs, *f)
-            })
+            .filter(|f| self.hw.fans.has_tachometer(fs, *f) || self.hw.fans.supports_curve(fs, *f))
             .map(|fan| {
                 let curve_supported = self.hw.fans.supports_curve(fs, fan);
                 FanStatus {
@@ -1921,7 +1946,12 @@ impl Daemon {
             .collect();
 
         let battery = self.hw.power.battery(fs).map(|b| BatteryStatus {
-            name: self.hw.power.battery_name().unwrap_or("battery").to_string(),
+            name: self
+                .hw
+                .power
+                .battery_name()
+                .unwrap_or("battery")
+                .to_string(),
             percent: b.capacity,
             state: b.state,
             power_w: b.power_w,
@@ -2023,7 +2053,8 @@ fn execute_gpu_steps(
                     }
                     return Err(match e.errno() {
                         Some(EBUSY) => Error::Busy(
-                            "the firmware refused to power the dGPU off because it is in use".into(),
+                            "the firmware refused to power the dGPU off because it is in use"
+                                .into(),
                         ),
                         _ => e,
                     });

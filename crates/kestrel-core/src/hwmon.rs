@@ -54,7 +54,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let m = FakeMachine::create(dir.path()).unwrap();
         let fs = m.fs();
-        assert_eq!(find(&fs, "asus").as_deref(), Some("/sys/class/hwmon/hwmon5"));
+        assert_eq!(
+            find(&fs, "asus").as_deref(),
+            Some("/sys/class/hwmon/hwmon5")
+        );
         assert_eq!(
             find(&fs, "asus_custom_fan_curve").as_deref(),
             Some("/sys/class/hwmon/hwmon6")

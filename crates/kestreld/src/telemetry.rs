@@ -128,7 +128,10 @@ pub fn spawn_poller(
                     duty.reset();
                     continue;
                 }
-                if dgpu.as_ref().is_none_or(|d| d.runtime_status(&fs).is_none()) {
+                if dgpu
+                    .as_ref()
+                    .is_none_or(|d| d.runtime_status(&fs).is_none())
+                {
                     dgpu = Dgpu::discover(&fs);
                 }
                 let Some(device) = dgpu.as_ref().filter(|d| d.is_active(&fs)) else {

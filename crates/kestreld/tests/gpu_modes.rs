@@ -45,7 +45,8 @@ fn eco_is_refused_while_processes_hold_the_gpu() {
     let mut rig = Rig::started();
     rig.machine
         .add_process(812, "Hyprland", &["/dev/dri/card0", "/dev/nvidia0"]);
-    rig.machine.add_process(950, "noctalia", &["/dev/nvidiactl"]);
+    rig.machine
+        .add_process(950, "noctalia", &["/dev/nvidiactl"]);
     // Holding only the iGPU does not count.
     rig.machine
         .add_process(990, "alacritty", &["/dev/dri/renderD128"]);
@@ -98,7 +99,10 @@ fn eco_detaches_the_gpu_before_cutting_power_and_standard_brings_it_back() {
     );
     let status = rig.daemon.status(false);
     assert_eq!(status.gpu.effective, Some(GpuMode::Standard));
-    assert!(status.gpu.dgpu.is_some(), "the device is back after the rescan");
+    assert!(
+        status.gpu.dgpu.is_some(),
+        "the device is back after the rescan"
+    );
     assert!(!status.gpu.pending_reboot);
 }
 
@@ -122,7 +126,11 @@ fn ultimate_needs_a_reboot_and_reports_the_pending_state() {
     assert!(r.message.unwrap().contains("Reboot required"));
     let status = r.status.unwrap();
     assert_eq!(status.gpu.mode, Some(GpuMode::Ultimate));
-    assert_eq!(status.gpu.effective, Some(GpuMode::Standard), "not active yet");
+    assert_eq!(
+        status.gpu.effective,
+        Some(GpuMode::Standard),
+        "not active yet"
+    );
     assert!(status.gpu.pending_reboot);
     assert_eq!(status.gpu.after_reboot, Some(GpuMode::Ultimate));
     assert!(status.notices.iter().any(|n| n.contains("Reboot required")));
@@ -175,7 +183,11 @@ fn ultimate_from_eco_powers_the_gpu_up_first() {
     rig.ok(gpu(GpuMode::Ultimate));
     assert_eq!(
         rig.short_writes(),
-        vec![w("dgpu_disable", "0"), w("rescan", "1"), w("gpu_mux_mode", "0")]
+        vec![
+            w("dgpu_disable", "0"),
+            w("rescan", "1"),
+            w("gpu_mux_mode", "0")
+        ]
     );
 }
 
@@ -189,7 +201,10 @@ fn eco_from_ultimate_is_completed_after_the_reboot() {
     rig.restart();
     rig.daemon.startup();
     rig.clear();
-    assert_eq!(rig.daemon.status(false).gpu.effective, Some(GpuMode::Ultimate));
+    assert_eq!(
+        rig.daemon.status(false).gpu.effective,
+        Some(GpuMode::Ultimate)
+    );
 
     let r = rig.ok(gpu(GpuMode::Eco));
     // Only the MUX can change now; powering the dGPU off would kill the display.
@@ -240,7 +255,8 @@ fn optimized_follows_the_power_source() {
 fn optimized_skips_eco_and_reports_when_the_gpu_is_busy() {
     let mut rig = Rig::started();
     rig.ok(gpu(GpuMode::Optimized));
-    rig.machine.add_process(4242, "blender", &["/dev/nvidia0", "/dev/nvidia-uvm"]);
+    rig.machine
+        .add_process(4242, "blender", &["/dev/nvidia0", "/dev/nvidia-uvm"]);
     rig.machine.set_ac(false);
     rig.ticks(2);
 
@@ -249,7 +265,10 @@ fn optimized_skips_eco_and_reports_when_the_gpu_is_busy() {
     assert_eq!(status.gpu.effective, Some(GpuMode::Standard));
     let message = status.gpu.message.unwrap();
     assert!(message.contains("blender (pid 4242)"), "{message}");
-    assert_eq!(status.gpu.holders[0].nodes, vec!["/dev/nvidia-uvm", "/dev/nvidia0"]);
+    assert_eq!(
+        status.gpu.holders[0].nodes,
+        vec!["/dev/nvidia-uvm", "/dev/nvidia0"]
+    );
 }
 
 #[test]
@@ -341,7 +360,10 @@ fn a_blocked_detach_does_not_hang_the_daemon() {
         if status.gpu.effective == Some(GpuMode::Eco) && status.gpu.message.is_none() {
             break;
         }
-        assert!(Instant::now() < deadline, "switch never completed: {status:?}");
+        assert!(
+            Instant::now() < deadline,
+            "switch never completed: {status:?}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(rig.machine.get(&attr("dgpu_disable")), "1");

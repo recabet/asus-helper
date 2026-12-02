@@ -416,7 +416,10 @@ mod tests {
         kbd.set_rgb(&fs, &rgb, first).unwrap();
         let reports = m.aura_reports();
         assert_eq!(reports.len(), 6, "handshake (3) + effect, set, apply");
-        assert_eq!(&reports[3][..8], &[0x5d, 0xb3, 0x00, 0x00, 0x00, 0xff, 0x00, 0xeb]);
+        assert_eq!(
+            &reports[3][..8],
+            &[0x5d, 0xb3, 0x00, 0x00, 0x00, 0xff, 0x00, 0xeb]
+        );
         // Nothing went to the WMI attribute, which does nothing here.
         assert_eq!(m.get(&format!("{KBD_LED}/kbd_rgb_mode")), "");
         assert!(fs.writes().is_empty());
@@ -443,7 +446,10 @@ mod tests {
             speed: RgbSpeed::Slow,
         };
         let json = serde_json::to_string(&rgb).unwrap();
-        assert_eq!(json, r##"{"mode":"breathe","color":"#010203","speed":"slow"}"##);
+        assert_eq!(
+            json,
+            r##"{"mode":"breathe","color":"#010203","speed":"slow"}"##
+        );
         assert_eq!(serde_json::from_str::<KbdRgb>(&json).unwrap(), rgb);
     }
 }

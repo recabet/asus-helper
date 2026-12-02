@@ -3,9 +3,7 @@
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
 };
-use kestrel_core::fan::{
-    FanCurve, CURVE_POINTS, MAX_TEMP_C, SAFETY_MIN_PERCENT, SAFETY_TEMP_C,
-};
+use kestrel_core::fan::{FanCurve, CURVE_POINTS, MAX_TEMP_C, SAFETY_MIN_PERCENT, SAFETY_TEMP_C};
 
 use crate::theme;
 
@@ -142,12 +140,14 @@ impl CurveEditor {
     /// Draw the editor. Returns true when the curve was changed.
     pub fn show(&mut self, ui: &mut Ui, curve: &mut FanCurve, view: &CurveView) -> bool {
         let width = ui.available_width().max(240.0);
-        let (response, painter) =
-            ui.allocate_painter(vec2(width, HEIGHT), Sense::click_and_drag());
+        let (response, painter) = ui.allocate_painter(vec2(width, HEIGHT), Sense::click_and_drag());
         let rect = response.rect;
         // The axis must not jump while a point is being dragged across 20 °C.
         let map = match self.axis {
-            Some(axis) if self.dragging.is_some() => Mapping { t_min: axis, ..Mapping::new(rect, curve) },
+            Some(axis) if self.dragging.is_some() => Mapping {
+                t_min: axis,
+                ..Mapping::new(rect, curve)
+            },
             _ => Mapping::new(rect, curve),
         };
         self.axis = Some(map.t_min);

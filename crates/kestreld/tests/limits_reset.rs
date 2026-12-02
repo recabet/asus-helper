@@ -35,7 +35,10 @@ fn position(writes: &[(String, String)], name: &str) -> Option<usize> {
 #[test]
 fn the_simulated_firmware_keeps_limits_across_profile_changes() {
     let mut rig = Rig::started();
-    assert!(rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)]).ok);
+    assert!(
+        rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)])
+            .ok
+    );
 
     // Profile writes from outside; the daemon is not given a chance to react.
     let outside = rig.machine.fs();
@@ -51,7 +54,10 @@ fn the_simulated_firmware_keeps_limits_across_profile_changes() {
 #[test]
 fn reset_writes_the_defaults_back() {
     let mut rig = Rig::started();
-    assert!(rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)]).ok);
+    assert!(
+        rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)])
+            .ok
+    );
     assert_eq!(limit(&rig, "ppt_pl1_spl"), "40");
     assert_eq!(limit(&rig, "ppt_pl2_sppt"), "45");
     // The firmware default curves run as custom curves, which is what makes
@@ -132,10 +138,17 @@ fn limits_that_equal_the_defaults_can_be_cleared() {
 #[test]
 fn a_mode_switch_restores_only_what_the_new_mode_does_not_set() {
     let mut rig = Rig::started();
-    assert!(rig
-        .set_limits(Some("Turbo"), &[("ppt_pl1_spl", 70), ("nv_temp_target", 80)])
-        .ok);
-    assert!(rig.set_limits(Some("Balanced"), &[("nv_temp_target", 82)]).ok);
+    assert!(
+        rig.set_limits(
+            Some("Turbo"),
+            &[("ppt_pl1_spl", 70), ("nv_temp_target", 80)]
+        )
+        .ok
+    );
+    assert!(
+        rig.set_limits(Some("Balanced"), &[("nv_temp_target", 82)])
+            .ok
+    );
     assert_eq!(rig.short_writes(), vec![w("nv_temp_target", "82")]);
 
     rig.set_mode("Turbo");
@@ -150,7 +163,10 @@ fn a_mode_switch_restores_only_what_the_new_mode_does_not_set() {
     assert_eq!(writes.first(), Some(&w("ppt_pl1_spl", "85")));
     assert!(position(&writes, "ppt_pl1_spl") < position(&writes, "platform_profile"));
     assert_eq!(writes.last(), Some(&w("nv_temp_target", "82")));
-    assert!(!writes.contains(&w("nv_temp_target", "87")), "not reset in between");
+    assert!(
+        !writes.contains(&w("nv_temp_target", "87")),
+        "not reset in between"
+    );
     assert_eq!(limit(&rig, "ppt_pl1_spl"), "85");
     assert_eq!(limit(&rig, "nv_temp_target"), "82");
     // Balanced has no CPU limit, so it needs no fan curve.
@@ -165,7 +181,10 @@ fn a_mode_switch_restores_only_what_the_new_mode_does_not_set() {
 #[test]
 fn a_restarted_daemon_takes_back_limits_set_by_its_predecessor() {
     let mut rig = Rig::started();
-    assert!(rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)]).ok);
+    assert!(
+        rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)])
+            .ok
+    );
 
     // The daemon is stopped and the limits are removed from the file by hand.
     std::fs::write(rig.config_path(), "active_mode = \"Balanced\"\n").unwrap();
@@ -210,7 +229,9 @@ fn limits_kestrel_never_set_are_left_alone_until_a_reset_is_requested() {
     assert_eq!(limit(&rig, "nv_tgp"), "105");
     assert_eq!(limit(&rig, "ppt_pl1_spl"), "60");
     assert!(
-        rig.short_writes().iter().all(|(name, _)| name == "platform_profile"),
+        rig.short_writes()
+            .iter()
+            .all(|(name, _)| name == "platform_profile"),
         "{:?}",
         rig.short_writes()
     );
@@ -234,7 +255,10 @@ fn limits_kestrel_never_set_are_left_alone_until_a_reset_is_requested() {
 #[test]
 fn cpu_limits_are_reset_even_after_the_fan_curves_were_switched_off() {
     let mut rig = Rig::started();
-    assert!(rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)]).ok);
+    assert!(
+        rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)])
+            .ok
+    );
 
     // Something else rewrote the profile. The kernel dropped the custom
     // curves and no longer accepts CPU limits. The reset arrives before the
@@ -258,7 +282,10 @@ fn cpu_limits_are_reset_even_after_the_fan_curves_were_switched_off() {
 #[test]
 fn attributes_without_a_default_are_skipped_and_named() {
     let mut rig = Rig::started();
-    assert!(rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)]).ok);
+    assert!(
+        rig.set_limits(None, &[("ppt_pl1_spl", 40), ("ppt_pl2_sppt", 45)])
+            .ok
+    );
     std::fs::remove_file(
         rig.fs
             .resolve(&format!("{ARMOURY_DIR}/ppt_pl2_sppt/default_value")),
@@ -286,7 +313,10 @@ fn attributes_without_a_default_are_skipped_and_named() {
     rig.clear();
     let r = reset_all(&mut rig);
     assert_eq!(limit(&rig, "ppt_pl1_spl"), "50");
-    assert!(r.warnings.iter().any(|w| w.contains("ppt_pl1_spl")), "{r:?}");
+    assert!(
+        r.warnings.iter().any(|w| w.contains("ppt_pl1_spl")),
+        "{r:?}"
+    );
 }
 
 #[test]
@@ -385,7 +415,11 @@ fn a_reset_after_changing_the_power_source_still_writes_the_default() {
     // as the machine gets there.
     rig.clear();
     rig.machine.set_ac(false);
-    assert_eq!(limit(&rig, "ppt_pl1_spl"), "40", "the kernel's battery record");
+    assert_eq!(
+        limit(&rig, "ppt_pl1_spl"),
+        "40",
+        "the kernel's battery record"
+    );
     rig.ticks(3);
     assert_eq!(limit(&rig, "ppt_pl1_spl"), "85");
     assert!(rig.short_writes().contains(&w("ppt_pl1_spl", "85")));
@@ -394,7 +428,10 @@ fn a_reset_after_changing_the_power_source_still_writes_the_default() {
 #[test]
 fn the_record_of_written_limits_survives_a_restart() {
     let mut rig = Rig::started();
-    assert!(rig.set_limits(None, &[("ppt_pl1_spl", 40), ("nv_temp_target", 80)]).ok);
+    assert!(
+        rig.set_limits(None, &[("ppt_pl1_spl", 40), ("nv_temp_target", 80)])
+            .ok
+    );
     let record = rig.dir.path().join("run/kestrel/limits_written");
     let text = std::fs::read_to_string(&record).unwrap();
     assert_eq!(text, "nv_temp_target=80\nppt_pl1_spl=40\n");
