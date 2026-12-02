@@ -179,6 +179,24 @@ impl FanCurve {
         Ok(())
     }
 
+    /// Plausibility check for a curve read back from the firmware. Factory
+    /// curves may repeat a temperature, so this is laxer than
+    /// [`FanCurve::validate`]; it mirrors the kernel's own check and rejects
+    /// obviously empty data.
+    pub fn validate_firmware(&self) -> Result<()> {
+        let pts = &self.0;
+        let monotonic = pts
+            .windows(2)
+            .all(|w| w[1].temp >= w[0].temp && w[1].percent >= w[0].percent);
+        let last = pts[CURVE_POINTS - 1];
+        if !monotonic || last.percent == 0 || last.percent > 100 || last.temp == 0 {
+            return Err(Error::Other(format!(
+                "the firmware reported an implausible fan curve ({self})"
+            )));
+        }
+        Ok(())
+    }
+
     /// Fan duty at a temperature, in percent. Linear between points; the fan
     /// is assumed stopped below the first point and holds the last point's
     /// duty above it.
@@ -408,6 +426,19 @@ impl FanControl {
     pub fn write_curve(&self, fs: &SysFs, fan: Fan, curve: &FanCurve) -> Result<()> {
         self.require_curve(fs, fan)?;
         curve.validate()?;
+        self.write_points_and_enable(fs, fan, curve)
+    }
+
+    /// Activate a curve that was read from the firmware (its factory
+    /// default) as the custom curve. The points are written back so the
+    /// duty values survive the kernel's unit conversion unchanged.
+    pub fn write_firmware_curve(&self, fs: &SysFs, fan: Fan, curve: &FanCurve) -> Result<()> {
+        self.require_curve(fs, fan)?;
+        curve.validate_firmware()?;
+        self.write_points_and_enable(fs, fan, curve)
+    }
+
+    fn write_points_and_enable(&self, fs: &SysFs, fan: Fan, curve: &FanCurve) -> Result<()> {
         for (i, p) in curve.0.iter().enumerate() {
             fs.write(
                 &self.point_path(fan, i, "temp").unwrap_or_default(),
@@ -588,6 +619,23 @@ mod tests {
             .parse()
             .unwrap();
         assert!(firmware.is_safe());
+    }
+
+    #[test]
+    fn firmware_curves_get_a_laxer_check() {
+        // Repeated temperatures are fine for factory data...
+        let dup: FanCurve = "0:1,58:6,58:10,66:17,70:24,74:33,78:42,82:51"
+            .parse()
+            .unwrap();
+        assert!(dup.validate().is_err());
+        assert!(dup.validate_firmware().is_ok());
+        // ...but empty or decreasing data is not.
+        let zero = FanCurve::from_pairs(&[(0, 0); 8]).unwrap();
+        assert!(zero.validate_firmware().is_err());
+        let dip: FanCurve = "0:1,58:6,62:10,66:5,70:24,74:33,78:42,82:51"
+            .parse()
+            .unwrap();
+        assert!(dip.validate_firmware().is_err());
     }
 
     #[test]

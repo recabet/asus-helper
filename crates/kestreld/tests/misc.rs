@@ -1,0 +1,281 @@
+//! Battery, keyboard, firmware switches, sensors and degraded hardware.
+
+mod common;
+
+use common::*;
+use kestrel_core::error::ErrorKind;
+use kestrel_core::fan::Fan;
+use kestrel_core::ipc::Request;
+use kestrel_core::SysFs;
+use kestreld::{Daemon, Options};
+
+#[test]
+fn battery_limit_is_persisted_deduplicated_and_reapplied_on_start() {
+    let mut rig = Rig::started();
+    rig.ok(Request::SetBatteryLimit { percent: 80 });
+    assert_eq!(
+        rig.short_writes(),
+        vec![w("charge_control_end_threshold", "80")]
+    );
+    rig.clear();
+    rig.ok(Request::SetBatteryLimit { percent: 80 });
+    assert!(rig.writes().is_empty());
+
+    for bad in [0, 19, 101, 255] {
+        let r = rig.err(Request::SetBatteryLimit { percent: bad });
+        assert_eq!(r.error_kind, Some(ErrorKind::Invalid));
+    }
+    assert!(rig.writes().is_empty());
+
+    // After a reboot the kernel reports 100 again; the daemon restores 80.
+    rig.machine.set(THRESHOLD, "100");
+    rig.restart();
+    rig.clear();
+    rig.daemon.startup();
+    assert_eq!(rig.get(THRESHOLD), "80");
+    let battery = rig.daemon.status(false).battery.unwrap();
+    assert_eq!(battery.name, "BAT1");
+    assert_eq!(battery.limit, Some(80));
+    assert_eq!(battery.configured_limit, Some(80));
+    assert!(battery.limit_supported);
+}
+
+#[test]
+fn one_time_full_charge_ends_at_the_next_unplug() {
+    let mut rig = Rig::started();
+    rig.ok(Request::SetBatteryLimit { percent: 60 });
+    rig.clear();
+
+    let r = rig.ok(Request::SetFullCharge { enabled: true });
+    assert_eq!(
+        rig.short_writes(),
+        vec![w("charge_control_end_threshold", "100")]
+    );
+    let battery = r.status.unwrap().battery.unwrap();
+    assert!(battery.full_charge);
+    assert_eq!(battery.configured_limit, Some(60), "the stored limit is untouched");
+    assert_eq!(rig.daemon.config().battery_limit, Some(60));
+
+    rig.clear();
+    rig.machine.set_ac(false);
+    rig.ticks(2);
+    assert_eq!(rig.get(THRESHOLD), "60");
+    assert!(!rig.daemon.status(false).battery.unwrap().full_charge);
+
+    // It is not persisted: a restart is back at the configured limit.
+    rig.ok(Request::SetFullCharge { enabled: true });
+    assert_eq!(rig.get(THRESHOLD), "100");
+    rig.restart();
+    rig.daemon.startup();
+    assert_eq!(rig.get(THRESHOLD), "60");
+
+    // Cancelling works too.
+    rig.ok(Request::SetFullCharge { enabled: true });
+    rig.ok(Request::SetFullCharge { enabled: false });
+    assert_eq!(rig.get(THRESHOLD), "60");
+}
+
+#[test]
+fn keyboard_brightness_and_lighting() {
+    let mut rig = Rig::started();
+    let led = "/sys/class/leds/asus::kbd_backlight";
+    rig.ok(Request::SetKbdBrightness { level: 1 });
+    assert_eq!(rig.short_writes(), vec![w("brightness", "1")]);
+    rig.clear();
+    rig.ok(Request::SetKbdBrightness { level: 1 });
+    assert!(rig.writes().is_empty());
+    assert!(!rig.request(Request::SetKbdBrightness { level: 4 }).ok);
+
+    let rgb = serde_json::from_str(r##"{"mode":"breathe","color":"#00ff80","speed":"fast"}"##).unwrap();
+    rig.ok(Request::SetKbdRgb { rgb, save: false });
+    assert_eq!(rig.get(&format!("{led}/kbd_rgb_mode")), "0 1 0 255 128 2");
+    rig.ok(Request::SetKbdRgb { rgb, save: true });
+    assert_eq!(rig.get(&format!("{led}/kbd_rgb_mode")), "1 1 0 255 128 2");
+    rig.ok(Request::SetKbdRgbState {
+        state: serde_json::from_str(r#"{"boot":true,"awake":true,"sleep":false,"shutdown":false}"#)
+            .unwrap(),
+    });
+    assert_eq!(rig.get(&format!("{led}/kbd_rgb_state")), "1 1 1 0 0");
+
+    let kbd = rig.daemon.status(false).keyboard.unwrap();
+    assert_eq!(kbd.brightness, Some(1));
+    assert_eq!(kbd.max_brightness, 3);
+    assert_eq!(kbd.rgb, Some(rgb));
+
+    // The effect cannot be read back, so it is restored on start.
+    rig.machine.set(&format!("{led}/kbd_rgb_mode"), "");
+    rig.restart();
+    rig.daemon.startup();
+    assert_eq!(rig.get(&format!("{led}/kbd_rgb_mode")), "0 1 0 255 128 2");
+}
+
+#[test]
+fn firmware_switches_are_restricted_to_safe_ones() {
+    let mut rig = Rig::started();
+    let r = rig.ok(Request::SetAttr {
+        name: "panel_overdrive".into(),
+        value: 0,
+    });
+    assert_eq!(rig.short_writes(), vec![w("panel_overdrive", "0")]);
+    assert_eq!(r.status.unwrap().toggle("panel_overdrive").unwrap().value, Some(0));
+    rig.clear();
+    rig.ok(Request::SetAttr {
+        name: "panel_overdrive".into(),
+        value: 0,
+    });
+    assert!(rig.writes().is_empty());
+
+    for (name, value) in [
+        ("panel_overdrive", 2),
+        ("dgpu_disable", 1),
+        ("gpu_mux_mode", 0),
+        ("ppt_pl1_spl", 50),
+        ("apu_mem", 3),
+        ("mini_led_mode", 1),
+        ("../../etc/passwd", 1),
+    ] {
+        let r = rig.request(Request::SetAttr {
+            name: name.into(),
+            value,
+        });
+        assert!(!r.ok, "{name}");
+    }
+    assert!(rig.writes().is_empty());
+
+    let status = rig.daemon.status(false);
+    let names: Vec<&str> = status.toggles.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["panel_overdrive", "boot_sound"]);
+}
+
+#[test]
+fn status_describes_limits_fans_and_sensors() {
+    let mut rig = Rig::started();
+    rig.machine.set("/sys/class/hwmon/hwmon5/fan1_input", "2300");
+    rig.machine.set("/sys/class/hwmon/hwmon5/fan2_input", "1900");
+    rig.machine.set("/sys/class/hwmon/hwmon8/temp1_input", "63000");
+    let r = rig.ok(Request::Status);
+    let status = r.status.unwrap();
+
+    let names: Vec<&str> = status.limits.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "nv_dynamic_boost",
+            "nv_temp_target",
+            "nv_tgp",
+            "ppt_pl1_spl",
+            "ppt_pl2_sppt"
+        ]
+    );
+    let pl2 = status.limits.iter().find(|l| l.name == "ppt_pl2_sppt").unwrap();
+    assert_eq!((pl2.min, pl2.max, pl2.step, pl2.default), (38, 110, 1, Some(110)));
+    assert_eq!(pl2.unit, "W");
+    assert!(pl2.adjustable);
+
+    assert_eq!(status.sensors.cpu_temp, Some(63.0));
+    assert_eq!(status.sensors.cpu_fan_rpm, Some(2300));
+    assert_eq!(status.sensors.gpu_fan_rpm, Some(1900));
+    assert_eq!(status.sensors.battery_percent, Some(100));
+    assert_eq!(status.sensors.ac_online, Some(true));
+    let cpu = status.fan(Fan::Cpu).unwrap();
+    assert!(cpu.curve_supported && !cpu.curve_enabled);
+    assert!(cpu.kernel_curve.is_some());
+    assert_eq!(status.mode.profiles.len(), 3);
+}
+
+#[test]
+fn gpu_telemetry_is_only_read_while_the_gpu_is_awake() {
+    let rig = Rig::started();
+    rig.machine.set_nvidia_smi(71, 95.5, 88);
+
+    let sensors = rig.daemon.sensors(true);
+    assert!(!sensors.gpu_active);
+    assert_eq!(sensors.gpu_temp, None, "a sleeping GPU must not be queried");
+
+    rig.machine.set_dgpu_active(true);
+    // Periodic polling relies on the background poller's cache...
+    assert_eq!(rig.daemon.sensors(false).gpu_temp, None);
+    // ...while an explicit status request may query once.
+    let sensors = rig.daemon.sensors(true);
+    assert!(sensors.gpu_active);
+    assert_eq!(sensors.gpu_temp, Some(71.0));
+    assert_eq!(sensors.gpu_power_w, Some(95.5));
+    assert_eq!(sensors.gpu_util, Some(88.0));
+    // Now cached for the cheap path.
+    assert_eq!(rig.daemon.sensors(false).gpu_temp, Some(71.0));
+
+    // Asleep again: the stale reading is dropped.
+    rig.machine.set_dgpu_active(false);
+    assert_eq!(rig.daemon.sensors(false).gpu_temp, None);
+}
+
+#[test]
+fn a_machine_without_asus_interfaces_degrades_gracefully() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs = SysFs::with_root(dir.path()).with_log();
+    let mut opts = Options::new(
+        fs.clone(),
+        dir.path().join("config.toml"),
+        dir.path().join("run"),
+    );
+    opts.settle = Some(std::time::Duration::ZERO);
+    let mut daemon = Daemon::new(opts);
+    let report = daemon.startup();
+    assert!(report.is_ok(), "{report:?}");
+    daemon.tick();
+    daemon.on_resume();
+    assert!(fs.writes().is_empty());
+
+    let status = daemon.status(true);
+    assert!(status.limits.is_empty());
+    assert!(status.fans.is_empty());
+    assert!(status.toggles.is_empty());
+    assert!(status.battery.is_none() && status.keyboard.is_none());
+    assert!(!status.gpu.supported());
+    assert!(status.mode.profiles.is_empty());
+
+    for request in [
+        Request::SetMode { name: "Turbo".into() },
+        Request::NextMode,
+        Request::SetBatteryLimit { percent: 80 },
+        Request::SetFullCharge { enabled: true },
+        Request::SetKbdBrightness { level: 1 },
+        Request::SetGpuMode {
+            mode: kestrel_core::gpu::GpuMode::Eco,
+            force: true,
+        },
+        Request::SetFanCurve {
+            mode: None,
+            fan: Fan::Cpu,
+            curve: GOOD_CURVE.parse().unwrap(),
+            force: false,
+        },
+        Request::DefaultFanCurve { fan: Fan::Cpu },
+        Request::SetAttr {
+            name: "panel_overdrive".into(),
+            value: 1,
+        },
+    ] {
+        let r = daemon.handle(1, &request);
+        assert!(!r.ok, "{request:?}");
+        assert_eq!(r.error_kind, Some(ErrorKind::Unsupported), "{request:?}: {r:?}");
+    }
+    assert!(fs.writes().is_empty());
+}
+
+#[test]
+fn legacy_attribute_files_are_used_when_armoury_is_absent() {
+    let mut rig = Rig::new();
+    std::fs::remove_dir_all(rig.dir.path().join("sys/class/firmware-attributes")).unwrap();
+    rig.restart();
+    rig.daemon.startup();
+    rig.clear();
+    rig.ok(Request::SetAttr {
+        name: "panel_overdrive".into(),
+        value: 0,
+    });
+    assert_eq!(rig.get("/sys/devices/platform/asus-nb-wmi/panel_od"), "0");
+    assert!(rig.set_limits(None, &[("nv_temp_target", 80)]).ok);
+    assert_eq!(rig.get("/sys/devices/platform/asus-nb-wmi/nv_temp_target"), "80");
+    assert!(!rig.set_limits(None, &[("nv_temp_target", 95)]).ok);
+}
