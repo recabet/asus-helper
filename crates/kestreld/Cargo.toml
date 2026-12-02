@@ -1,0 +1,26 @@
+[package]
+name = "kestreld"
+version.workspace = true
+edition.workspace = true
+description = "Kestrel root daemon: owns every hardware write"
+
+[lib]
+name = "kestreld"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kestreld"
+path = "src/main.rs"
+
+[dependencies]
+kestrel-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
