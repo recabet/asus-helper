@@ -1420,7 +1420,6 @@ dependencies = [
 name = "kestrel"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
  "kestrel-core",
  "kestreld",

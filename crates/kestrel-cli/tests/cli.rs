@@ -1,0 +1,400 @@
+//! Runs the real `kestrel` binary against a daemon that drives a simulated
+//! machine, so the whole path (argument parsing, protocol, daemon, sysfs
+//! writes) is exercised.
+
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use kestrel_core::attrs::ARMOURY_DIR;
+use kestrel_core::fake::FakeMachine;
+use kestreld::{Daemon, Options, ServerHandle, ServerOptions};
+
+const PROFILE: &str = "/sys/firmware/acpi/platform_profile";
+const CURVES: &str = "/sys/class/hwmon/hwmon6";
+const THRESHOLD: &str = "/sys/class/power_supply/BAT1/charge_control_end_threshold";
+const KBD: &str = "/sys/class/leds/asus::kbd_backlight";
+const GOOD_CURVE: &str = "30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100";
+
+struct Bench {
+    dir: tempfile::TempDir,
+    machine: FakeMachine,
+    _server: ServerHandle,
+    socket: PathBuf,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = FakeMachine::create(dir.path()).unwrap();
+        let mut opts = Options::new(
+            machine.fs(),
+            dir.path().join("etc/kestrel/config.toml"),
+            dir.path().join("run/kestrel"),
+        );
+        opts.settle = Some(Duration::ZERO);
+        let mut daemon = Daemon::new(opts);
+        assert!(daemon.startup().is_ok());
+        let socket = dir.path().join("run/kestrel/kestrel.sock");
+        let mut server_opts = ServerOptions::new(&socket);
+        server_opts.group = None;
+        server_opts.tick = Duration::from_millis(50);
+        server_opts.watch_sleep = false;
+        let server = kestreld::start(daemon, server_opts).unwrap();
+        Self {
+            dir,
+            machine,
+            _server: server,
+            socket,
+        }
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kestrel"));
+        cmd.env("KESTREL_SOCKET", &self.socket);
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().unwrap()
+    }
+
+    /// Run a command that must succeed; returns its stdout.
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(
+            out.status.success(),
+            "kestrel {args:?} failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Run a command that must fail; returns (exit code, stderr).
+    fn fail(&self, args: &[&str]) -> (i32, String) {
+        let out = self.run(args);
+        assert!(!out.status.success(), "kestrel {args:?} succeeded");
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    }
+
+    fn get(&self, path: &str) -> String {
+        self.machine.get(path)
+    }
+
+    fn attr(&self, name: &str) -> String {
+        self.get(&format!("{ARMOURY_DIR}/{name}/current_value"))
+    }
+}
+
+#[test]
+fn status_in_text_and_json() {
+    let bench = Bench::new();
+    let text = bench.ok(&["status"]);
+    for needle in [
+        "Kestrel",
+        "GU605CR",
+        "Balanced",
+        "firmware profile: balanced",
+        "Standard",
+        "GPU asleep",
+        "CPU boost (PL2)",
+        "38..110",
+        "charge limit 100 %",
+        "Panel overdrive: on",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+
+    let json: serde_json::Value = serde_json::from_str(&bench.ok(&["status", "--json"])).unwrap();
+    assert_eq!(json["mode"]["active"], "Balanced");
+    assert_eq!(json["gpu"]["effective"], "standard");
+    assert_eq!(json["sensors"]["ac_online"], true);
+    assert!(json["limits"].as_array().unwrap().len() >= 5);
+}
+
+#[test]
+fn mode_commands() {
+    let bench = Bench::new();
+    assert_eq!(bench.ok(&["mode", "get"]), "Balanced\n");
+
+    let out = bench.ok(&["mode", "set", "turbo"]);
+    assert!(out.contains("Turbo"), "{out}");
+    assert_eq!(bench.get(PROFILE), "performance");
+    assert_eq!(bench.ok(&["mode", "get"]), "Turbo\n");
+
+    // The hotkey command cycles through all modes.
+    bench.ok(&["mode", "next"]);
+    assert_eq!(bench.ok(&["mode", "get"]), "Silent\n");
+    assert_eq!(bench.get(PROFILE), "quiet");
+    bench.ok(&["mode", "next"]);
+    assert_eq!(bench.ok(&["mode", "get"]), "Balanced\n");
+
+    bench.ok(&["mode", "add", "Travel", "--base", "silent"]);
+    let list = bench.ok(&["mode", "list"]);
+    assert!(list.contains("* Balanced"), "{list}");
+    assert!(list.contains("Travel"), "{list}");
+    bench.ok(&["mode", "set", "Travel"]);
+    assert_eq!(bench.get(PROFILE), "quiet");
+    bench.ok(&["mode", "next"]);
+    assert_eq!(bench.ok(&["mode", "get"]), "Silent\n");
+
+    let (code, err) = bench.fail(&["mode", "set", "Ludicrous"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("Ludicrous"), "{err}");
+    let (code, _) = bench.fail(&["mode", "remove", "Turbo"]);
+    assert_eq!(code, 1);
+    bench.ok(&["mode", "remove", "Travel"]);
+    assert!(!bench.ok(&["mode", "list"]).contains("Travel"));
+
+    bench.ok(&["mode", "auto", "on", "--ac", "Turbo", "--battery", "Silent"]);
+    assert_eq!(bench.ok(&["mode", "get"]), "Turbo\n");
+    assert!(bench.ok(&["mode", "list"]).contains("Turbo on AC, Silent on battery"));
+    bench.ok(&["mode", "auto", "off"]);
+}
+
+#[test]
+fn limits_commands() {
+    let bench = Bench::new();
+    let out = bench.ok(&["limits", "set", "--pl1", "45", "--pl2", "60", "--temp", "80"]);
+    assert!(!out.is_empty());
+    assert_eq!(bench.attr("ppt_pl1_spl"), "45");
+    assert_eq!(bench.attr("ppt_pl2_sppt"), "60");
+    assert_eq!(bench.attr("nv_temp_target"), "80");
+
+    let shown = bench.ok(&["limits", "get"]);
+    assert!(shown.contains("ppt_pl1_spl"), "{shown}");
+    assert!(shown.contains("45 W"), "{shown}");
+    assert!(shown.contains("custom"), "{shown}");
+    assert!(shown.contains("30..85"), "{shown}");
+
+    // Out of range values are refused by the daemon and nothing changes.
+    let (code, err) = bench.fail(&["limits", "set", "--pl1", "500"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("ppt_pl1_spl") && err.contains("85"), "{err}");
+    assert_eq!(bench.attr("ppt_pl1_spl"), "45");
+    let (code, _) = bench.fail(&["limits", "set"]);
+    assert_eq!(code, 2);
+    let (code, _) = bench.fail(&["limits", "set", "--set", "bogus_limit=3"]);
+    assert_eq!(code, 1);
+
+    // Limits of another mode are stored but not applied now.
+    bench.ok(&["limits", "set", "--tgp", "95", "--boost", "10", "--mode", "Turbo"]);
+    assert_eq!(bench.attr("nv_tgp"), "105");
+    let shown = bench.ok(&["limits", "get", "--mode", "turbo"]);
+    assert!(shown.contains("95 W"), "{shown}");
+    bench.ok(&["mode", "set", "Turbo"]);
+    assert_eq!(bench.attr("nv_tgp"), "95");
+    assert_eq!(bench.attr("nv_dynamic_boost"), "10");
+    bench.ok(&["mode", "set", "Balanced"]);
+    assert_eq!(bench.attr("ppt_pl1_spl"), "45");
+
+    bench.ok(&["limits", "reset", "pl1"]);
+    let shown = bench.ok(&["limits", "get"]);
+    assert!(shown.contains("60 W"), "{shown}");
+    assert!(!shown.contains("45 W"), "{shown}");
+    bench.ok(&["limits", "reset"]);
+    assert!(!bench.ok(&["limits", "get"]).contains("custom"));
+    let (code, _) = bench.fail(&["limits", "get", "--mode", "Nope"]);
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn fan_commands() {
+    let bench = Bench::new();
+    bench.ok(&["fan", "set", "--fan", "cpu", "--curve", GOOD_CURVE]);
+    assert_eq!(bench.get(&format!("{CURVES}/pwm1_enable")), "1");
+    assert_eq!(bench.get(&format!("{CURVES}/pwm1_auto_point8_temp")), "100");
+    assert_eq!(bench.get(&format!("{CURVES}/pwm1_auto_point8_pwm")), "255");
+    assert_eq!(bench.get(&format!("{CURVES}/pwm1_auto_point6_pwm")), "141");
+
+    let shown = bench.ok(&["fan", "show"]);
+    assert!(shown.contains(&format!("custom curve (active): {GOOD_CURVE}")), "{shown}");
+    assert!(shown.contains("gpu fan"), "{shown}");
+
+    // Raw PWM input is converted, not misread as percent.
+    bench.ok(&[
+        "fan", "set", "--fan", "gpu", "--pwm", "--curve",
+        "30:0,40:13,50:26,60:51,70:90,80:141,90:166,100:255",
+    ]);
+    assert_eq!(bench.get(&format!("{CURVES}/pwm2_enable")), "1");
+    assert_eq!(bench.get(&format!("{CURVES}/pwm2_auto_point8_pwm")), "255");
+    assert!(bench.ok(&["fan", "show"]).contains(GOOD_CURVE));
+
+    // The overheating guard.
+    let lazy = "30:0,40:0,50:0,60:5,70:10,80:15,90:20,100:30";
+    let (code, err) = bench.fail(&["fan", "set", "--fan", "cpu", "--curve", lazy]);
+    assert_eq!(code, 1);
+    assert!(err.contains("85") && err.contains("--force"), "{err}");
+    assert_eq!(bench.get(&format!("{CURVES}/pwm1_auto_point8_pwm")), "255");
+    bench.ok(&["fan", "set", "--fan", "cpu", "--curve", lazy, "--force"]);
+    assert_eq!(bench.get(&format!("{CURVES}/pwm1_auto_point8_pwm")), "77");
+
+    // Malformed curves never reach the daemon.
+    for bad in [
+        "30:0,40:10",
+        "30:0,40:10,50:20,60:35,70:50,80:70,90:85,100:255",
+        "30:0,30:10,50:20,60:35,70:50,80:70,90:85,100:100",
+        "30:0,40:10,50:20,60:35,70:50,80:70,90:85,100:60",
+        "banana",
+    ] {
+        let (code, err) = bench.fail(&["fan", "set", "--fan", "cpu", "--curve", bad]);
+        assert_eq!(code, 2, "{bad}: {err}");
+    }
+
+    bench.ok(&["fan", "reset", "--fan", "cpu"]);
+    assert_ne!(bench.get(&format!("{CURVES}/pwm1_enable")), "1");
+    assert_eq!(bench.get(&format!("{CURVES}/pwm2_enable")), "1", "gpu curve kept");
+    bench.ok(&["fan", "reset"]);
+    assert!(!bench.ok(&["fan", "show"]).contains("custom"));
+
+    let default = bench.ok(&["fan", "default", "--fan", "cpu"]);
+    assert_eq!(default.trim(), "0:2,50:10,55:16,60:24,65:34,70:45,75:56,80:68");
+}
+
+#[test]
+fn gpu_commands() {
+    let bench = Bench::new();
+    let shown = bench.ok(&["gpu", "get"]);
+    assert!(shown.contains("Standard"), "{shown}");
+    assert!(shown.contains("0000:01:00.0 suspended"), "{shown}");
+
+    bench
+        .machine
+        .add_process(812, "Hyprland", &["/dev/dri/card0", "/dev/nvidia0"]);
+    let (code, err) = bench.fail(&["gpu", "set", "eco"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("Hyprland (pid 812)"), "{err}");
+    assert!(err.contains("--force"), "{err}");
+    assert_eq!(bench.attr("dgpu_disable"), "0");
+    let shown = bench.ok(&["gpu", "get"]);
+    assert!(shown.contains("Eco selected, currently Standard"), "{shown}");
+    assert!(shown.contains("in use by Hyprland (pid 812)"), "{shown}");
+
+    bench.ok(&["gpu", "set", "eco", "--force"]);
+    assert_eq!(bench.attr("dgpu_disable"), "1");
+    let shown = bench.ok(&["gpu", "get"]);
+    assert!(shown.contains("Eco") && shown.contains("powered off"), "{shown}");
+
+    bench.ok(&["gpu", "set", "standard"]);
+    assert_eq!(bench.attr("dgpu_disable"), "0");
+
+    let out = bench.ok(&["gpu", "set", "ultimate"]);
+    assert!(out.contains("Reboot required"), "{out}");
+    assert_eq!(bench.attr("gpu_mux_mode"), "0");
+    let shown = bench.ok(&["gpu", "get"]);
+    assert!(shown.contains("required to switch to Ultimate"), "{shown}");
+    assert!(bench.ok(&["status"]).contains("Reboot required"));
+}
+
+#[test]
+fn battery_keyboard_and_switches() {
+    let bench = Bench::new();
+    bench.ok(&["battery", "limit", "80"]);
+    assert_eq!(bench.get(THRESHOLD), "80");
+    assert!(bench.ok(&["battery", "get"]).contains("charge limit 80 %"));
+    let (code, err) = bench.fail(&["battery", "limit", "5"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("20"), "{err}");
+    bench.ok(&["battery", "full-charge"]);
+    assert_eq!(bench.get(THRESHOLD), "100");
+    assert!(bench.ok(&["battery", "get"]).contains("back to 80 % after unplugging"));
+    bench.ok(&["battery", "full-charge", "--off"]);
+    assert_eq!(bench.get(THRESHOLD), "80");
+
+    bench.ok(&["kbd", "brightness", "1"]);
+    assert_eq!(bench.get(&format!("{KBD}/brightness")), "1");
+    let (code, _) = bench.fail(&["kbd", "brightness", "9"]);
+    assert_eq!(code, 1);
+
+    bench.ok(&["kbd", "rgb", "--color", "ff8000"]);
+    assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_mode")), "0 0 255 128 0 1");
+    // Unspecified parts keep their previous value.
+    bench.ok(&["kbd", "rgb", "--mode", "breathe", "--speed", "fast", "--save"]);
+    assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_mode")), "1 1 255 128 0 2");
+    bench.ok(&["kbd", "state", "--sleep", "on", "--boot", "off"]);
+    assert_eq!(bench.get(&format!("{KBD}/kbd_rgb_state")), "1 0 1 1 0");
+    assert!(bench.ok(&["status"]).contains("Breathe #ff8000"));
+
+    bench.ok(&["overdrive", "off"]);
+    assert_eq!(bench.attr("panel_overdrive"), "0");
+    assert!(bench.ok(&["status"]).contains("Panel overdrive: off"));
+    bench.ok(&["overdrive", "on"]);
+    assert_eq!(bench.attr("panel_overdrive"), "1");
+    bench.ok(&["boot-sound", "off"]);
+    assert_eq!(bench.attr("boot_sound"), "0");
+}
+
+#[test]
+fn settings_survive_in_the_config_file() {
+    let bench = Bench::new();
+    bench.ok(&["mode", "set", "Turbo"]);
+    bench.ok(&["limits", "set", "--pl2", "70"]);
+    bench.ok(&["fan", "set", "--fan", "cpu", "--curve", GOOD_CURVE]);
+    bench.ok(&["battery", "limit", "60"]);
+    let config = std::fs::read_to_string(bench.dir.path().join("etc/kestrel/config.toml")).unwrap();
+    for needle in [
+        "active_mode = \"Turbo\"",
+        "battery_limit = 60",
+        "ppt_pl2_sppt = 70",
+        "cpu_curve",
+    ] {
+        assert!(config.contains(needle), "missing {needle:?} in:\n{config}");
+    }
+}
+
+#[test]
+fn watch_streams_json_lines() {
+    use std::io::{BufRead, BufReader};
+    let bench = Bench::new();
+    let mut child = bench
+        .command()
+        .args(["watch", "--sensors"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = || -> serde_json::Value {
+        serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap()
+    };
+
+    let first = next();
+    assert_eq!(first["type"], "status");
+    assert_eq!(first["status"]["mode"]["active"], "Balanced");
+
+    bench.ok(&["mode", "set", "Silent"]);
+    let mut saw_sensors = false;
+    let mut saw_change = false;
+    for _ in 0..200 {
+        let msg = next();
+        match msg["type"].as_str() {
+            Some("sensors") => saw_sensors = true,
+            Some("status") if msg["status"]["mode"]["active"] == "Silent" => saw_change = true,
+            _ => {}
+        }
+        if saw_sensors && saw_change {
+            break;
+        }
+    }
+    assert!(saw_sensors && saw_change);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn an_unreachable_daemon_is_reported_clearly() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("nobody-home.sock");
+    let out = Command::new(env!("CARGO_BIN_EXE_kestrel"))
+        .args(["--socket", socket.to_str().unwrap(), "status"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("cannot reach the Kestrel daemon"), "{err}");
+    assert!(err.contains("kestreld"), "{err}");
+    assert!(out.stdout.is_empty());
+}

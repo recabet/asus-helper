@@ -1134,7 +1134,7 @@ impl Daemon {
         let hw = GpuHw::read(&self.fs, &self.hw.attrs);
         let target = mode.resolve(self.ac_online());
         let dgpu = Dgpu::discover(&self.fs);
-        let plan = plan_transition(&hw, target, dgpu.as_ref())?;
+        let plan = plan_transition(&hw, self.gpu.boot_mux, target, dgpu.as_ref())?;
         self.gpu.holders.clear();
 
         if plan.disables_dgpu() {
@@ -1158,16 +1158,16 @@ impl Daemon {
             }
         }
 
-        if plan.steps.is_empty() {
-            self.gpu.message = None;
-            return Ok(None);
+        if !plan.steps.is_empty() {
+            info!(?plan, "switching GPU mode to {target}");
+            let result = self.run_gpu_plan(&plan, target);
+            self.forget_dgpu();
+            result?;
         }
-        info!(?plan, "switching GPU mode to {target}");
-        let result = self.run_gpu_plan(&plan, target);
-        self.forget_dgpu();
-        result?;
-
-        let note = if plan.deferred {
+        // The pending reboot itself is part of the status (`pending_reboot`),
+        // so the message slot stays free for problems.
+        self.gpu.message = None;
+        Ok(if plan.deferred {
             Some(format!(
                 "Reboot required: the display is wired to the dGPU. {} will be applied after the reboot",
                 target.label()
@@ -1176,9 +1176,7 @@ impl Daemon {
             Some(format!("Reboot required to finish switching to {}", target.label()))
         } else {
             None
-        };
-        self.gpu.message = note.clone();
-        Ok(note)
+        })
     }
 
     /// Execute a plan on a helper thread. Detaching a PCI device blocks in
@@ -1231,7 +1229,7 @@ impl Daemon {
             return Err(Error::Unsupported("GPU mode switching".into()));
         }
         // Reject modes this machine cannot do before remembering them.
-        plan_transition(&hw, mode.resolve(self.ac_online()), None)?;
+        plan_transition(&hw, self.gpu.boot_mux, mode.resolve(self.ac_online()), None)?;
         if mode == GpuMode::Optimized && !hw.can_eco() {
             return Err(Error::Unsupported("Optimized mode (no dgpu_disable switch)".into()));
         }
@@ -1595,6 +1593,7 @@ impl Daemon {
                     step,
                     default,
                     current: attrs.read_opt(fs, &a.name),
+                    applied: self.applied.limits.get(&a.name).copied(),
                     adjustable: min < max,
                 })
             })

@@ -292,8 +292,26 @@ impl GpuPlan {
 
 /// Plan the transition to a concrete mode (`Optimized` must be resolved
 /// first). Pure: performs no I/O.
-pub fn plan_transition(hw: &GpuHw, target: GpuMode, dgpu: Option<&Dgpu>) -> Result<GpuPlan> {
+///
+/// `boot_mux` is the MUX position the machine booted with, i.e. the one
+/// that is physically in effect; `hw.mux` is the firmware setting, which
+/// only takes effect at the next boot. Without it, the current setting is
+/// assumed to be in effect.
+pub fn plan_transition(
+    hw: &GpuHw,
+    boot_mux: Option<i64>,
+    target: GpuMode,
+    dgpu: Option<&Dgpu>,
+) -> Result<GpuPlan> {
     let mut plan = GpuPlan::default();
+    let in_effect = boot_mux.or(hw.mux);
+    let mut mux = hw.mux;
+    let mut set_mux = |plan: &mut GpuPlan, value: i64| {
+        if mux.is_some() && mux != Some(value) {
+            plan.steps.push(GpuStep::SetMux(value));
+            mux = Some(value);
+        }
+    };
     let enable_dgpu = |plan: &mut GpuPlan| {
         if hw.dgpu_disabled == Some(true) {
             plan.steps.push(GpuStep::SetDgpuDisable(false));
@@ -311,10 +329,11 @@ pub fn plan_transition(hw: &GpuHw, target: GpuMode, dgpu: Option<&Dgpu>) -> Resu
             if !hw.can_eco() {
                 return Err(Error::Unsupported("Eco mode (no dgpu_disable switch)".into()));
             }
-            if hw.mux == Some(MUX_DGPU) {
-                // The dGPU cannot be disabled while it drives the panel.
-                plan.steps.push(GpuStep::SetMux(MUX_HYBRID));
-                plan.reboot_required = true;
+            // Also cancels a pending switch to Ultimate.
+            set_mux(&mut plan, MUX_HYBRID);
+            if in_effect == Some(MUX_DGPU) {
+                // The dGPU cannot be disabled while it drives the panel;
+                // the rest happens after the reboot.
                 plan.deferred = true;
             } else if hw.dgpu_disabled != Some(true) {
                 if hw.dgpu_powered.is_none() {
@@ -333,10 +352,7 @@ pub fn plan_transition(hw: &GpuHw, target: GpuMode, dgpu: Option<&Dgpu>) -> Resu
         }
         GpuMode::Standard => {
             enable_dgpu(&mut plan);
-            if hw.mux == Some(MUX_DGPU) {
-                plan.steps.push(GpuStep::SetMux(MUX_HYBRID));
-                plan.reboot_required = true;
-            }
+            set_mux(&mut plan, MUX_HYBRID);
         }
         GpuMode::Ultimate => {
             if !hw.can_mux() {
@@ -346,12 +362,12 @@ pub fn plan_transition(hw: &GpuHw, target: GpuMode, dgpu: Option<&Dgpu>) -> Resu
             }
             // The firmware refuses the MUX switch while the dGPU is off.
             enable_dgpu(&mut plan);
-            if hw.mux != Some(MUX_DGPU) {
-                plan.steps.push(GpuStep::SetMux(MUX_DGPU));
-                plan.reboot_required = true;
-            }
+            set_mux(&mut plan, MUX_DGPU);
         }
     }
+    // A MUX setting that differs from the position in effect needs a reboot;
+    // setting it back to that position cancels the pending switch.
+    plan.reboot_required = mux.is_some() && mux != in_effect;
     Ok(plan)
 }
 
@@ -564,7 +580,7 @@ mod tests {
     #[test]
     fn plans_standard_to_eco_with_detach_before_power_off() {
         let d = dgpu();
-        let plan = plan_transition(&hw(1, false), GpuMode::Eco, Some(&d)).unwrap();
+        let plan = plan_transition(&hw(1, false), None, GpuMode::Eco, Some(&d)).unwrap();
         assert_eq!(
             plan.steps,
             vec![
@@ -583,13 +599,13 @@ mod tests {
             dgpu_powered: Some(false),
             ..hw(1, false)
         };
-        let plan = plan_transition(&guarded, GpuMode::Eco, Some(&dgpu())).unwrap();
+        let plan = plan_transition(&guarded, None, GpuMode::Eco, Some(&dgpu())).unwrap();
         assert_eq!(plan.steps, vec![GpuStep::SetDgpuDisable(true)]);
     }
 
     #[test]
     fn plans_eco_to_standard_with_rescan() {
-        let plan = plan_transition(&hw(1, true), GpuMode::Standard, None).unwrap();
+        let plan = plan_transition(&hw(1, true), None, GpuMode::Standard, None).unwrap();
         assert_eq!(
             plan.steps,
             vec![GpuStep::SetDgpuDisable(false), GpuStep::RescanPci]
@@ -601,12 +617,12 @@ mod tests {
     #[test]
     fn plans_ultimate_transitions_with_reboot() {
         // Standard -> Ultimate.
-        let plan = plan_transition(&hw(1, false), GpuMode::Ultimate, Some(&dgpu())).unwrap();
+        let plan = plan_transition(&hw(1, false), None, GpuMode::Ultimate, Some(&dgpu())).unwrap();
         assert_eq!(plan.steps, vec![GpuStep::SetMux(MUX_DGPU)]);
         assert!(plan.reboot_required);
 
         // Eco -> Ultimate: the dGPU must come back before the MUX switch.
-        let plan = plan_transition(&hw(1, true), GpuMode::Ultimate, None).unwrap();
+        let plan = plan_transition(&hw(1, true), None, GpuMode::Ultimate, None).unwrap();
         assert_eq!(
             plan.steps,
             vec![
@@ -618,15 +634,60 @@ mod tests {
         assert!(plan.reboot_required);
 
         // Ultimate -> Standard.
-        let plan = plan_transition(&hw(0, false), GpuMode::Standard, Some(&dgpu())).unwrap();
+        let plan = plan_transition(&hw(0, false), None, GpuMode::Standard, Some(&dgpu())).unwrap();
         assert_eq!(plan.steps, vec![GpuStep::SetMux(MUX_HYBRID)]);
         assert!(plan.reboot_required && !plan.deferred);
 
         // Ultimate -> Eco: only the MUX now, the rest after the reboot.
-        let plan = plan_transition(&hw(0, false), GpuMode::Eco, Some(&dgpu())).unwrap();
+        let plan = plan_transition(&hw(0, false), None, GpuMode::Eco, Some(&dgpu())).unwrap();
         assert_eq!(plan.steps, vec![GpuStep::SetMux(MUX_HYBRID)]);
         assert!(plan.reboot_required && plan.deferred);
         assert!(!plan.disables_dgpu());
+    }
+
+    #[test]
+    fn pending_mux_changes_are_cancelled_rather_than_stacked() {
+        // Booted hybrid, Ultimate requested (MUX setting already 0) but not
+        // rebooted yet: the display is still on the iGPU.
+        let pending = hw(0, false);
+        let boot = Some(MUX_HYBRID);
+
+        // Back to Standard: restore the setting, nothing left to reboot for.
+        let plan = plan_transition(&pending, boot, GpuMode::Standard, Some(&dgpu())).unwrap();
+        assert_eq!(plan.steps, vec![GpuStep::SetMux(MUX_HYBRID)]);
+        assert!(!plan.reboot_required && !plan.deferred);
+
+        // Eco can be completed right away for the same reason.
+        let plan = plan_transition(&pending, boot, GpuMode::Eco, Some(&dgpu())).unwrap();
+        assert_eq!(
+            plan.steps,
+            vec![
+                GpuStep::SetMux(MUX_HYBRID),
+                GpuStep::RemovePci("0000:01:00.1".into()),
+                GpuStep::RemovePci("0000:01:00.0".into()),
+                GpuStep::SetDgpuDisable(true),
+            ]
+        );
+        assert!(!plan.reboot_required && !plan.deferred);
+
+        // Asking for Ultimate again changes nothing but still needs the reboot.
+        let plan = plan_transition(&pending, boot, GpuMode::Ultimate, None).unwrap();
+        assert!(plan.steps.is_empty());
+        assert!(plan.reboot_required);
+
+        // Booted on the dGPU with a pending switch back to hybrid: the dGPU
+        // still drives the panel, so Eco stays deferred and is not attempted.
+        let leaving = hw(1, false);
+        let boot = Some(MUX_DGPU);
+        let plan = plan_transition(&leaving, boot, GpuMode::Eco, Some(&dgpu())).unwrap();
+        assert!(plan.steps.is_empty());
+        assert!(plan.reboot_required && plan.deferred && !plan.disables_dgpu());
+        let plan = plan_transition(&leaving, boot, GpuMode::Standard, None).unwrap();
+        assert!(plan.steps.is_empty() && plan.reboot_required);
+        // Staying in Ultimate cancels it.
+        let plan = plan_transition(&leaving, boot, GpuMode::Ultimate, None).unwrap();
+        assert_eq!(plan.steps, vec![GpuStep::SetMux(MUX_DGPU)]);
+        assert!(!plan.reboot_required);
     }
 
     #[test]
@@ -636,7 +697,7 @@ mod tests {
             (hw(1, true), GpuMode::Eco),
             (hw(0, false), GpuMode::Ultimate),
         ] {
-            let plan = plan_transition(&state, mode, Some(&dgpu())).unwrap();
+            let plan = plan_transition(&state, None, mode, Some(&dgpu())).unwrap();
             assert!(plan.steps.is_empty(), "{mode:?}");
             assert!(!plan.reboot_required);
         }
@@ -650,21 +711,21 @@ mod tests {
             dgpu_powered: None,
         };
         assert!(matches!(
-            plan_transition(&no_mux, GpuMode::Ultimate, None),
+            plan_transition(&no_mux, None, GpuMode::Ultimate, None),
             Err(Error::Unsupported(_))
         ));
         // Without a MUX the machine is always hybrid, so Eco still works.
-        assert!(plan_transition(&no_mux, GpuMode::Eco, None).is_ok());
+        assert!(plan_transition(&no_mux, None, GpuMode::Eco, None).is_ok());
         let no_eco = GpuHw {
             mux: Some(1),
             dgpu_disabled: None,
             dgpu_powered: None,
         };
         assert!(matches!(
-            plan_transition(&no_eco, GpuMode::Eco, None),
+            plan_transition(&no_eco, None, GpuMode::Eco, None),
             Err(Error::Unsupported(_))
         ));
-        assert!(plan_transition(&no_eco, GpuMode::Standard, None)
+        assert!(plan_transition(&no_eco, None, GpuMode::Standard, None)
             .unwrap()
             .steps
             .is_empty());

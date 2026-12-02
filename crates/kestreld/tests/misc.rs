@@ -171,6 +171,25 @@ fn status_describes_limits_fans_and_sensors() {
     assert_eq!((pl2.min, pl2.max, pl2.step, pl2.default), (38, 110, 1, Some(110)));
     assert_eq!(pl2.unit, "W");
     assert!(pl2.adjustable);
+    assert_eq!(pl2.applied, None, "firmware default in force");
+
+    // A custom limit is reported as in force; once it is dropped the kernel
+    // still shows its cached value, but the status says "firmware default".
+    let r = rig.set_limits(None, &[("ppt_pl2_sppt", 70)]);
+    let find = |status: &kestrel_core::ipc::Status| {
+        status
+            .limits
+            .iter()
+            .find(|l| l.name == "ppt_pl2_sppt")
+            .map(|l| (l.current, l.applied))
+            .unwrap()
+    };
+    assert_eq!(find(&r.status.unwrap()), (Some(70), Some(70)));
+    let r = rig.ok(Request::ResetLimits {
+        mode: None,
+        names: vec![],
+    });
+    assert_eq!(find(&r.status.unwrap()), (Some(70), None));
 
     assert_eq!(status.sensors.cpu_temp, Some(63.0));
     assert_eq!(status.sensors.cpu_fan_rpm, Some(2300));

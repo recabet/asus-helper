@@ -258,8 +258,13 @@ pub struct LimitInfo {
     pub max: i64,
     pub step: i64,
     pub default: Option<i64>,
-    /// Value the kernel last accepted.
+    /// Value the kernel last accepted. This is the kernel's own cache: it
+    /// is not updated when the firmware falls back to its defaults.
     pub current: Option<i64>,
+    /// Value Kestrel has put in force since the firmware last reset its
+    /// limits; `None` means the firmware default applies.
+    #[serde(default)]
+    pub applied: Option<i64>,
     /// False when the range collapses in the current power state.
     pub adjustable: bool,
 }

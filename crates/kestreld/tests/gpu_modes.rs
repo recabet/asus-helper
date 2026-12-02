@@ -134,13 +134,37 @@ fn ultimate_needs_a_reboot_and_reports_the_pending_state() {
     assert_eq!(status.gpu.effective, Some(GpuMode::Standard));
     assert!(status.gpu.pending_reboot);
 
-    // Changing one's mind before rebooting cancels the pending switch.
+    // Asking again changes nothing and still says a reboot is needed.
     rig.clear();
-    rig.ok(gpu(GpuMode::Standard));
+    let r = rig.ok(gpu(GpuMode::Ultimate));
+    assert!(rig.writes().is_empty());
+    assert!(r.message.unwrap().contains("Reboot required"));
+
+    // Changing one's mind before rebooting cancels the pending switch.
+    let r = rig.ok(gpu(GpuMode::Standard));
     assert_eq!(rig.short_writes(), vec![w("gpu_mux_mode", "1")]);
+    assert_eq!(r.message.as_deref(), Some("GPU mode: Standard"));
     let status = rig.daemon.status(false);
     assert!(!status.gpu.pending_reboot);
     assert_eq!(status.gpu.after_reboot, None);
+    assert_eq!(status.gpu.message, None);
+    assert!(!status.notices.iter().any(|n| n.contains("Reboot")));
+}
+
+#[test]
+fn eco_right_after_an_unfinished_switch_to_ultimate_needs_no_reboot() {
+    let mut rig = Rig::started();
+    rig.ok(gpu(GpuMode::Ultimate));
+    rig.clear();
+    // The display is still on the iGPU, so Eco can be completed at once.
+    let r = rig.ok(gpu(GpuMode::Eco));
+    let mut expected = vec![w("gpu_mux_mode", "1")];
+    expected.extend(eco_writes());
+    assert_eq!(rig.short_writes(), expected);
+    assert_eq!(r.message.as_deref(), Some("GPU mode: Eco"));
+    let status = r.status.unwrap();
+    assert_eq!(status.gpu.effective, Some(GpuMode::Eco));
+    assert!(!status.gpu.pending_reboot);
 }
 
 #[test]

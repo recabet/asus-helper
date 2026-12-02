@@ -5,10 +5,12 @@ use std::sync::Arc;
 use anyhow::{bail, Context};
 use clap::Parser;
 use kestrel_core::config::DEFAULT_CONFIG_PATH;
-use kestrel_core::fake::FakeFirmware;
+use kestrel_core::fake::{FakeFirmware, FakeMachine};
 use kestrel_core::{ipc, SysFs};
 use kestreld::{Daemon, Options, ServerOptions};
 use tracing::{info, warn};
+
+const DEFAULT_STATE_DIR: &str = "/run/kestrel";
 
 /// Kestrel daemon: applies performance modes, power limits, fan curves, GPU
 /// modes and battery settings on ASUS laptops.
@@ -24,7 +26,7 @@ struct Args {
     config: PathBuf,
 
     /// Directory for volatile state; must be cleared on reboot.
-    #[arg(long, default_value = "/run/kestrel")]
+    #[arg(long, default_value = DEFAULT_STATE_DIR)]
     state_dir: PathBuf,
 
     /// Group allowed to control the daemon through the socket.
@@ -34,6 +36,12 @@ struct Args {
     /// Do not watch logind for suspend/resume.
     #[arg(long)]
     no_sleep_watch: bool,
+
+    /// Try Kestrel without touching the hardware: run against a simulated
+    /// laptop kept in DIR (created if missing). Needs no root; the socket,
+    /// configuration and state live in DIR too unless given explicitly.
+    #[arg(long, value_name = "DIR")]
+    simulate: Option<PathBuf>,
 }
 
 fn init_logging() {
@@ -54,28 +62,62 @@ fn effective_uid() -> Option<u32> {
     std::fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
 
+/// Paths and filesystem handle for `--simulate`.
+fn simulated(dir: &std::path::Path) -> anyhow::Result<SysFs> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("cannot create {}", dir.display()))?;
+    let dir = dir
+        .canonicalize()
+        .with_context(|| format!("cannot resolve {}", dir.display()))?;
+    if !dir.join("sys").exists() {
+        FakeMachine::create(&dir)
+            .with_context(|| format!("cannot create a simulated machine in {}", dir.display()))?;
+        info!("created a simulated machine in {}", dir.display());
+    }
+    Ok(SysFs::with_root(dir).with_hook(Arc::new(FakeFirmware::default())))
+}
+
 fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
     init_logging();
 
-    let mut fs = SysFs::from_env();
-    if fs.is_real() {
-        if effective_uid() != Some(0) {
-            bail!(
-                "kestreld must run as root to control the hardware \
-                 (set {} to run against a simulated machine instead)",
-                kestrel_core::sysfs::ROOT_ENV
-            );
+    let fs = if let Some(dir) = args.simulate.take() {
+        let fs = simulated(&dir)?;
+        let root = fs.root().to_path_buf();
+        if args.socket.is_none() && std::env::var_os(ipc::SOCKET_ENV).is_none() {
+            args.socket = Some(root.join("kestrel.sock"));
         }
+        if args.config == std::path::Path::new(DEFAULT_CONFIG_PATH) {
+            args.config = root.join("etc/kestrel/config.toml");
+        }
+        if args.state_dir == std::path::Path::new(DEFAULT_STATE_DIR) {
+            args.state_dir = root.join("run/kestrel");
+        }
+        args.no_sleep_watch = true;
+        args.group = String::new();
+        fs
     } else {
+        let mut fs = SysFs::from_env();
+        if fs.is_real() {
+            if effective_uid() != Some(0) {
+                bail!(
+                    "kestreld must run as root to control the hardware \
+                     (use --simulate DIR to try it on a simulated machine instead)"
+                );
+            }
+        } else if std::env::var_os("KESTREL_FAKE_FIRMWARE")
+            .is_some_and(|v| !v.is_empty() && v != "0")
+        {
+            fs = fs.with_hook(Arc::new(FakeFirmware::default()));
+            info!("firmware emulation enabled");
+        }
+        fs
+    };
+    if !fs.is_real() {
         warn!(
             "using the simulated machine at {}; the real hardware is not touched",
             fs.root().display()
         );
-        if std::env::var_os("KESTREL_FAKE_FIRMWARE").is_some_and(|v| !v.is_empty() && v != "0") {
-            fs = fs.with_hook(Arc::new(FakeFirmware::default()));
-            info!("firmware emulation enabled");
-        }
     }
 
     let socket = args.socket.unwrap_or_else(ipc::socket_path);
@@ -85,7 +127,7 @@ fn main() -> anyhow::Result<()> {
     daemon.startup();
 
     let mut server_opts = ServerOptions::new(&socket);
-    server_opts.group = Some(args.group);
+    server_opts.group = (!args.group.is_empty()).then_some(args.group);
     server_opts.watch_sleep = !args.no_sleep_watch;
     let server = kestreld::start(daemon, server_opts)
         .with_context(|| format!("cannot serve on {}", socket.display()))?;
