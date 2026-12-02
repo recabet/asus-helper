@@ -2,6 +2,7 @@
 name = "kestrel-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Hardware layer, configuration model and IPC types for Kestrel"
 
 [dependencies]

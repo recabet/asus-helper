@@ -2,6 +2,7 @@
 name = "kestrel-gui"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Kestrel graphical control panel and tray icon"
 
 [dependencies]

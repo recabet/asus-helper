@@ -11,6 +11,8 @@ use kestreld::{Daemon, Options, ServerOptions};
 use tracing::{info, warn};
 
 const DEFAULT_STATE_DIR: &str = "/run/kestrel";
+/// How long to wait at startup for the kernel drivers to show up.
+const HARDWARE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Kestrel daemon: applies performance modes, power limits, fan curves, GPU
 /// modes and battery settings on ASUS laptops.
@@ -60,6 +62,18 @@ fn init_logging() {
 
 fn effective_uid() -> Option<u32> {
     std::fs::metadata("/proc/self").ok().map(|m| m.uid())
+}
+
+/// Tell systemd (`Type=notify`) that startup is complete: the hardware
+/// state has been applied and the socket accepts clients. A no-op when not
+/// started by systemd.
+fn notify_ready() {
+    let Some(socket) = std::env::var_os(kestreld::boot::NOTIFY_SOCKET_ENV) else {
+        return;
+    };
+    if let Err(e) = kestreld::boot::notify_ready(&socket) {
+        warn!("could not notify systemd at {}: {e}", socket.to_string_lossy());
+    }
 }
 
 /// Paths and filesystem handle for `--simulate`.
@@ -123,6 +137,15 @@ fn main() -> anyhow::Result<()> {
     let socket = args.socket.unwrap_or_else(ipc::socket_path);
     info!("kestreld {} starting", kestrel_core::VERSION);
 
+    // Early in the boot the platform drivers may still be loading.
+    if fs.is_real() && !kestreld::boot::wait_for_hardware(&fs, HARDWARE_WAIT) {
+        warn!(
+            "no ASUS platform interfaces appeared within {} s; \
+             is this an ASUS laptop with the asus-wmi driver loaded?",
+            HARDWARE_WAIT.as_secs()
+        );
+    }
+
     let mut daemon = Daemon::new(Options::new(fs, &args.config, &args.state_dir));
     daemon.startup();
 
@@ -131,6 +154,7 @@ fn main() -> anyhow::Result<()> {
     server_opts.watch_sleep = !args.no_sleep_watch;
     let server = kestreld::start(daemon, server_opts)
         .with_context(|| format!("cannot serve on {}", socket.display()))?;
+    notify_ready();
     server.wait();
     Ok(())
 }

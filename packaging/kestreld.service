@@ -1,0 +1,64 @@
+[Unit]
+Description=Kestrel laptop control daemon (performance modes, fans, GPU, battery)
+Documentation=file:///usr/local/share/doc/kestrel/README.md
+# The saved GPU mode is applied during startup. Finish that before anyone
+# can log in, so that Eco mode can power the dGPU off before a compositor
+# has opened it.
+Before=systemd-user-sessions.service display-manager.service
+After=systemd-modules-load.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/kestreld
+Restart=on-failure
+RestartSec=3
+# Detaching a busy dGPU can take a while; never hold up the boot for long.
+TimeoutStartSec=45
+
+# /run/kestrel holds the socket and state that must not outlive a boot
+# (it records which GPU MUX position the machine booted with), but must
+# survive a restart of the daemon.
+RuntimeDirectory=kestrel
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+# /etc/kestrel/config.toml
+ConfigurationDirectory=kestrel
+ReadWritePaths=/etc/kestrel
+
+# --- Sandboxing --------------------------------------------------------
+# The daemon needs to write to /sys, read /proc/<pid>/fd of other users'
+# processes (to see who is using the dGPU), talk to logind on the system
+# bus and run nvidia-smi. Everything else is closed off.
+#
+# Deliberately NOT set, because they would break the above:
+#   ProtectKernelTunables=  (makes /sys read-only)
+#   PrivateDevices=         (hides /dev/nvidia* from nvidia-smi)
+#   ProtectClock=           (implies DeviceAllow=char-rtc, which turns on the
+#                            device allow-list and so hides /dev/nvidia* too;
+#                            the system call filter below already blocks
+#                            setting the clock)
+#   ProtectProc=/ProcSubset= (hides other users' processes)
+#   CapabilityBoundingSet=  (CAP_SYS_PTRACE, CAP_DAC_READ_SEARCH and
+#                            CAP_CHOWN are needed, and PCI hot-unplug of the
+#                            dGPU has not been verified with a reduced set)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

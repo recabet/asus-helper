@@ -321,10 +321,25 @@ impl Serialize for FanCurve {
 }
 
 impl<'de> Deserialize<'de> for FanCurve {
+    /// Accepts the pair list that [`Serialize`] produces, and also the
+    /// `"30:0,40:10,..."` text form for hand-edited configuration files.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let pairs = Vec::<[u8; 2]>::deserialize(deserializer)?;
-        let pairs: Vec<(u8, u8)> = pairs.iter().map(|p| (p[0], p[1])).collect();
-        FanCurve::from_pairs(&pairs).map_err(D::Error::custom)
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Pairs(Vec<[u8; 2]>),
+            Text(String),
+        }
+        match Repr::deserialize(deserializer) {
+            Ok(Repr::Pairs(pairs)) => {
+                let pairs: Vec<(u8, u8)> = pairs.iter().map(|p| (p[0], p[1])).collect();
+                FanCurve::from_pairs(&pairs).map_err(D::Error::custom)
+            }
+            Ok(Repr::Text(text)) => text.parse().map_err(D::Error::custom),
+            Err(_) => Err(D::Error::custom(
+                "a fan curve is a list of [temperature, percent] pairs or a string like \"30:0,40:10,...\"",
+            )),
+        }
     }
 }
 

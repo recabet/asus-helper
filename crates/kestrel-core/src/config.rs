@@ -370,7 +370,9 @@ impl Config {
     }
 
     pub fn to_toml(&self) -> Result<String> {
-        toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))
+        // Not the "pretty" variant: it spreads every curve point over
+        // four lines.
+        toml::to_string(self).map_err(|e| Error::Config(e.to_string()))
     }
 
     /// Load the configuration; a missing file yields the defaults.
@@ -466,6 +468,57 @@ mod tests {
         assert_eq!(parsed.to_toml().unwrap(), text);
         assert!(text.contains("[[mode]]"));
         assert!(text.contains("color = \"#ff4000\""));
+        // Curves stay on one line each, so the file is pleasant to read.
+        assert!(
+            text.contains(
+                "cpu_curve = [[30, 0], [40, 5], [50, 10], [60, 20], [70, 35], [80, 55], [90, 65], [100, 100]]"
+            ),
+            "\n{text}"
+        );
+    }
+
+    #[test]
+    fn hand_written_curves_may_use_the_text_form() {
+        let text = r#"
+            active_mode = "Balanced"
+
+            [[mode]]
+            name = "Balanced"
+            base = "balanced"
+            cpu_curve = "30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100"
+            gpu_curve = [[30, 0], [40, 5], [50, 10], [60, 20], [70, 35], [80, 55], [90, 65], [100, 100]]
+        "#;
+        let (config, _) = Config::from_toml(text).unwrap();
+        let mode = config.mode("Balanced").unwrap();
+        assert!(mode.cpu_curve.is_some());
+        assert_eq!(mode.cpu_curve, mode.gpu_curve);
+
+        let bad = text.replace("100:100\"", "100:300\"");
+        let err = Config::from_toml(&bad).unwrap_err().to_string();
+        assert!(err.contains("cpu_curve") || err.contains("300") || err.contains("percent"), "{err}");
+        let bad = text.replace("cpu_curve = \"30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100\"", "cpu_curve = 7");
+        assert!(Config::from_toml(&bad).is_err());
+    }
+
+    /// The example in the README must stay a configuration the daemon
+    /// accepts without corrections.
+    #[test]
+    fn readme_example_is_a_valid_configuration() {
+        let readme = include_str!("../../../README.md");
+        let start = readme.find("```toml\n").expect("README has a toml example") + 8;
+        let end = start + readme[start..].find("```").unwrap();
+        let (config, notes) = Config::from_toml(&readme[start..end]).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(config.active_mode, "Turbo");
+        assert_eq!(config.gpu_mode, Some(GpuMode::Optimized));
+        assert_eq!(config.battery_limit, Some(80));
+        assert_eq!(config.auto_mode.target(false), Some("Silent"));
+        assert_eq!(config.keyboard.rgb.unwrap().color, Color::new(0xff, 0x40, 0x00));
+        assert_eq!(config.settings.settle_ms, 300);
+        let turbo = config.mode("Turbo").unwrap();
+        assert_eq!(turbo.limits.get("ppt_pl2_sppt"), Some(&95));
+        assert!(turbo.cpu_curve.is_some() && turbo.gpu_curve.is_none());
+        assert_eq!(config.modes.len(), 3);
     }
 
     #[test]

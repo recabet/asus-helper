@@ -2,6 +2,7 @@
 name = "kestreld"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Kestrel root daemon: owns every hardware write"
 
 [lib]

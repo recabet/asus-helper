@@ -5,6 +5,7 @@ members = ["crates/kestrel-core", "crates/kestreld", "crates/kestrel-cli", "crat
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.95"
 
 [workspace.dependencies]
 kestrel-core = { path = "crates/kestrel-core" }

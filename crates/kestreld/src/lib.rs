@@ -4,6 +4,7 @@
 //! socket. The split keeps the hardware logic testable without sockets or
 //! threads, and lets integration tests run a complete server in-process.
 
+pub mod boot;
 pub mod daemon;
 pub mod logind;
 pub mod server;
