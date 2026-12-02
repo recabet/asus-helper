@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Pushing a tag like v0.1.0 builds the x86_64 Linux binaries and publishes
+# them as a GitHub release, with the matching section of CHANGELOG.md as the
+# release notes.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-x86_64:
+    name: x86_64 Linux binaries
+    # A fixed release rather than "latest": the binaries need at least the
+    # glibc of the system they were built on (2.39 here).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: The tag must match the version in Cargo.toml
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+              jq -r '.packages[] | select(.name == "asus-helper") | .version')
+          if [[ "v$version" != "$GITHUB_REF_NAME" ]]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+              exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Release build
+        run: cargo build --release --locked
+
+      - name: Archive
+        run: |
+          name="asus-helper-$VERSION-x86_64-linux"
+          mkdir -p "dist/$name/bin"
+          cp target/release/asus-helperd target/release/asus-helper \
+              target/release/asus-helper-gui "dist/$name/bin/"
+          # Same layout as the source tree, so packaging/install.sh works
+          # from the archive and installs the binaries in bin/ as they are.
+          cp -r packaging README.md CHANGELOG.md LICENSE "dist/$name/"
+          rm -r "dist/$name/packaging/aur"
+          tar -C dist --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          echo "ARCHIVE=dist/$name.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Release notes from the changelog
+        run: |
+          awk -v version="$VERSION" '
+              /^## \[/ { printing = index($0, "[" version "]") > 0; next }
+              /^\[[^]]+\]: / { next }
+              printing
+          ' CHANGELOG.md > dist/notes.md
+          if ! grep -q '[^[:space:]]' dist/notes.md; then
+              echo "See CHANGELOG.md." > dist/notes.md
+          fi
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+              --title "asus-helper $VERSION" --notes-file dist/notes.md \
+              "$ARCHIVE" "$ARCHIVE.sha256"

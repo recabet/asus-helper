@@ -1,0 +1,66 @@
+name: Hardware support report
+description: Tell us how asus-helper works on your laptop, good or bad
+title: "Hardware report: <model>"
+labels:
+  - hardware
+body:
+  - type: markdown
+    attributes:
+      value: |
+        asus-helper finds out at run time what a laptop offers, and it has
+        been tried on few models so far. A report from yours helps whether
+        everything works or nothing does.
+
+        `asus-helper report` only reads. It leaves out serial numbers, UUIDs
+        and MAC addresses, but please read the output before you post it.
+  - type: input
+    id: model
+    attributes:
+      label: Laptop model
+      placeholder: ROG Strix SCAR 16 G634JZ
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Output of `asus-helper report`
+      description: It is Markdown already, so paste it as it is. It works without the daemon and without root.
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works
+      description: Tick what you have tried and found working. Leave the rest.
+      options:
+        - label: Modes (Silent, Balanced, Turbo) switch and survive a reboot
+        - label: Power limits are applied and taken back on reset
+        - label: Fan curves are applied
+        - label: Battery charge limit
+        - label: GPU modes (Eco, Standard, Ultimate, Optimized)
+        - label: Keyboard backlight brightness
+        - label: Keyboard colour and effects
+        - label: Lighting zones (logo, lightbar, lid, rear glow)
+        - label: Panel overdrive, Mini-LED or other switches under "Other"
+        - label: The panel and the tray icon
+  - type: textarea
+    id: broken
+    attributes:
+      label: What does not work, or is missing
+      description: What you tried, what happened, and anything the laptop has that asus-helper does not show. The daemon log (`journalctl -u asus-helperd -b`) helps.
+    validations:
+      required: false
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, kernel and desktop
+      placeholder: Fedora 43, 6.17, GNOME 49
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: asus-helper version
+      description: Output of `asus-helper --version`.
+    validations:
+      required: true

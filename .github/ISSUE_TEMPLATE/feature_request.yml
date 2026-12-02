@@ -1,0 +1,30 @@
+name: Feature request
+description: Something asus-helper should be able to do
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you would like
+      description: What it should do, and what you would use it for.
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware it concerns
+      description: |
+        If the feature is about a piece of hardware (a lighting zone, a
+        display, an extra fan), name the laptop model and paste the output
+        of `asus-helper report`. Whatever you know about how other tools
+        drive it helps too.
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: How you do it today
+      description: A script, another tool, a key combination, or not at all.
+    validations:
+      required: false

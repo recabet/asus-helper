@@ -1,0 +1,75 @@
+name: Bug report
+description: Something does not work as it should
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. Please read what you paste before
+        posting it. For a security problem, see SECURITY.md instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. asus-helper mode set performance
+        2. ...
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `asus-helper --version`, and how you installed it (install script, PKGBUILD, release archive).
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Laptop model
+      description: For example "ROG Zephyrus G16 GU605CR". `cat /sys/class/dmi/id/product_name` prints it.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, kernel and desktop
+      placeholder: Arch Linux, 6.17, Hyprland 0.57
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `asus-helper status`
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: log
+    attributes:
+      label: Daemon log
+      description: The relevant part of `journalctl -u asus-helperd -b`.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: report
+    attributes:
+      label: Hardware report
+      description: If the problem may be specific to your model, the output of `asus-helper report`. It is Markdown already, so paste it as it is.
+    validations:
+      required: false
+  - type: checkboxes
+    id: others
+    attributes:
+      label: Other tools
+      options:
+        - label: asusd (asusctl) or supergfxd is installed or running on this machine
