@@ -726,7 +726,17 @@ fn banner(ui: &mut Ui, color: Color32, text: &str) {
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).color(color));
+            // Selectable, so the text can be highlighted and copied with Ctrl+C.
+            ui.add(egui::Label::new(RichText::new(text).color(color)).selectable(true));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui
+                    .small_button(RichText::new("Copy").size(11.0))
+                    .on_hover_text("Copy this message to the clipboard")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(text.to_owned());
+                }
+            });
         });
 }
 
@@ -1575,7 +1585,10 @@ impl App {
         let valid = draft.points.validate();
         let safe = draft.points.is_safe();
         if let Err(e) = &valid {
-            ui.label(RichText::new(e.to_string()).color(theme::DANGER));
+            ui.add(
+                egui::Label::new(RichText::new(e.to_string()).color(theme::DANGER))
+                    .selectable(true),
+            );
         } else if !safe {
             // The guard asks for a decision; do not vanish meanwhile.
             self.confirming |= dirty;
