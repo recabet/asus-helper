@@ -9,6 +9,7 @@
 pub mod attrs;
 pub mod aura;
 pub mod config;
+pub mod devices;
 pub mod error;
 pub mod fake;
 pub mod fan;

@@ -50,6 +50,9 @@ pub struct ModeConfig {
     pub cpu_curve: Option<FanCurve>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_curve: Option<FanCurve>,
+    /// Curve of the third fan, on models that have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid_curve: Option<FanCurve>,
     /// Set when a curve was stored with `--force` past the safety guard.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_unsafe_curves: bool,
@@ -63,6 +66,7 @@ impl ModeConfig {
             limits: BTreeMap::new(),
             cpu_curve: None,
             gpu_curve: None,
+            mid_curve: None,
             allow_unsafe_curves: false,
         }
     }
@@ -71,6 +75,7 @@ impl ModeConfig {
         match fan {
             Fan::Cpu => self.cpu_curve.as_ref(),
             Fan::Gpu => self.gpu_curve.as_ref(),
+            Fan::Mid => self.mid_curve.as_ref(),
         }
     }
 
@@ -78,11 +83,12 @@ impl ModeConfig {
         match fan {
             Fan::Cpu => self.cpu_curve = curve,
             Fan::Gpu => self.gpu_curve = curve,
+            Fan::Mid => self.mid_curve = curve,
         }
     }
 
     pub fn has_overrides(&self) -> bool {
-        !self.limits.is_empty() || self.cpu_curve.is_some() || self.gpu_curve.is_some()
+        !self.limits.is_empty() || Fan::ALL.into_iter().any(|fan| self.curve(fan).is_some())
     }
 
     pub fn is_builtin(&self) -> bool {

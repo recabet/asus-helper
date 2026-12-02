@@ -262,7 +262,7 @@ pub struct App {
     link: Link,
     socket: PathBuf,
     limits: LimitsDraft,
-    curves: [CurveDraft; 2],
+    curves: [CurveDraft; 3],
     fan_tab: Fan,
     battery: Draft<u8>,
     rgb: Draft<KbdRgb>,
@@ -275,6 +275,7 @@ fn slot(fan: Fan) -> usize {
     match fan {
         Fan::Cpu => 0,
         Fan::Gpu => 1,
+        Fan::Mid => 2,
     }
 }
 
@@ -431,7 +432,7 @@ impl App {
             link,
             socket,
             limits: LimitsDraft::default(),
-            curves: [CurveDraft::default(), CurveDraft::default()],
+            curves: Default::default(),
             fan_tab: Fan::Cpu,
             battery: Draft::default(),
             rgb: Draft::default(),
@@ -899,6 +900,7 @@ impl App {
                     let label = match candidate {
                         Fan::Cpu => "CPU fan",
                         Fan::Gpu => "GPU fan",
+                        Fan::Mid => "Mid fan",
                     };
                     if ui.selectable_label(*fan_tab == *candidate, label).clicked() {
                         *fan_tab = *candidate;
@@ -929,6 +931,11 @@ impl App {
                     marker_temp: match fan {
                         Fan::Cpu => sensors.cpu_temp,
                         Fan::Gpu => sensors.gpu_temp,
+                        // The third fan cools both; show the hotter one.
+                        Fan::Mid => match (sensors.cpu_temp, sensors.gpu_temp) {
+                            (Some(cpu), Some(gpu)) => Some(cpu.max(gpu)),
+                            (cpu, gpu) => cpu.or(gpu),
+                        },
                     },
                     accent,
                     live: draft.is_custom() && fan_status.curve_enabled && !dirty,

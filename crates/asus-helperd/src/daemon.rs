@@ -15,6 +15,7 @@ use asus_helper_core::attrs::{
 };
 use asus_helper_core::aura::Transport;
 use asus_helper_core::config::{validate_mode_name, Config, ModeConfig, DEFAULT_MODE, MAX_MODES};
+use asus_helper_core::devices::{self, Accessory};
 use asus_helper_core::error::{Error, ErrorKind, Result, EBUSY};
 use asus_helper_core::fan::{Fan, FanControl, FanCurve};
 use asus_helper_core::gpu::{
@@ -105,6 +106,8 @@ struct Hardware {
     fans: FanControl,
     power: PowerSupplies,
     keyboard: Option<Keyboard>,
+    /// Recognised hardware without support (AniMe Matrix, Slash).
+    accessories: Vec<Accessory>,
 }
 
 /// What the daemon has written and believes to be in force. Every thermal
@@ -235,13 +238,18 @@ impl Daemon {
             fans: FanControl::discover(&fs),
             power: PowerSupplies::discover(&fs),
             keyboard: Keyboard::discover(&fs),
+            accessories: devices::accessories(&fs),
         };
+        for accessory in &hw.accessories {
+            info!("{accessory}");
+        }
         info!(
             profile = hw.profile.is_some(),
             attributes = hw.attrs.iter().count(),
             attr_source = ?hw.attrs.source(),
             cpu_fan_curve = hw.fans.supports_curve(&fs, Fan::Cpu),
             gpu_fan_curve = hw.fans.supports_curve(&fs, Fan::Gpu),
+            mid_fan_curve = hw.fans.supports_curve(&fs, Fan::Mid),
             battery = hw.power.has_battery(),
             keyboard = hw.keyboard.is_some(),
             "hardware discovered"
@@ -1225,6 +1233,7 @@ impl Daemon {
                 mode.limits = source.limits.clone();
                 mode.cpu_curve = source.cpu_curve;
                 mode.gpu_curve = source.gpu_curve;
+                mode.mid_curve = source.mid_curve;
                 mode.allow_unsafe_curves = source.allow_unsafe_curves;
             }
             self.config.modes.push(mode);
@@ -1879,6 +1888,7 @@ impl Daemon {
             gpu_active,
             cpu_fan_rpm: self.hw.fans.rpm(fs, Fan::Cpu),
             gpu_fan_rpm: self.hw.fans.rpm(fs, Fan::Gpu),
+            mid_fan_rpm: self.hw.fans.rpm(fs, Fan::Mid),
             battery_percent: battery.as_ref().and_then(|b| b.capacity),
             battery_power_w: battery.as_ref().and_then(|b| b.power_w),
             battery_state: battery.map(|b| b.state),
@@ -2055,6 +2065,7 @@ impl Daemon {
                 modes: self.config.modes.clone(),
                 auto: self.config.auto_mode.clone(),
             },
+            accessories: self.hw.accessories.clone(),
             limits,
             fans,
             gpu,

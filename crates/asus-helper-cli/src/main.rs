@@ -155,15 +155,21 @@ enum LimitsCmd {
     },
     /// Set custom limits for a mode
     Set {
-        /// CPU sustained power limit in W (ppt_pl1_spl)
-        #[arg(long, value_name = "W")]
+        /// CPU sustained power limit in W (ppt_pl1_spl; PL1 on Intel, SPL on AMD)
+        #[arg(long, visible_alias = "spl", value_name = "W")]
         pl1: Option<i64>,
-        /// CPU short-term power limit in W (ppt_pl2_sppt)
-        #[arg(long, value_name = "W")]
+        /// CPU short-term power limit in W (ppt_pl2_sppt; PL2 on Intel, sPPT on AMD)
+        #[arg(long, visible_alias = "sppt", value_name = "W")]
         pl2: Option<i64>,
-        /// CPU fast boost limit in W (ppt_pl3_fppt), where available
-        #[arg(long, value_name = "W")]
+        /// CPU fast boost limit in W (ppt_pl3_fppt; PL3 or fPPT), where available
+        #[arg(long, visible_alias = "fppt", value_name = "W")]
         pl3: Option<i64>,
+        /// APU limit in W (ppt_apu_sppt), on all-AMD machines
+        #[arg(long, value_name = "W")]
+        apu: Option<i64>,
+        /// Platform limit in W (ppt_platform_sppt), on all-AMD machines
+        #[arg(long, value_name = "W")]
+        platform: Option<i64>,
         /// GPU base power in W (nv_tgp)
         #[arg(long, value_name = "W")]
         tgp: Option<i64>,
@@ -173,7 +179,7 @@ enum LimitsCmd {
         /// GPU temperature target in °C (nv_temp_target)
         #[arg(long, value_name = "C")]
         temp: Option<i64>,
-        /// Any other limit by attribute name, e.g. --set ppt_apu_sppt=45
+        /// Any other limit by attribute name, e.g. --set nv_tgp=90
         #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_assignment)]
         other: Vec<(String, i64)>,
         #[command(flatten)]
@@ -181,7 +187,7 @@ enum LimitsCmd {
     },
     /// Remove custom limits and write the defaults back (all limits if none are named)
     Reset {
-        /// pl1, pl2, pl3, tgp, boost, temp or attribute names
+        /// pl1, pl2, pl3, apu, platform, tgp, boost, temp or attribute names
         names: Vec<String>,
         #[command(flatten)]
         target: ModeArg,
@@ -197,7 +203,7 @@ enum FanCmd {
     },
     /// Set a custom 8-point curve
     Set {
-        /// cpu or gpu
+        /// cpu, gpu or mid
         #[arg(long)]
         fan: Fan,
         /// Eight "temp:duty" points, e.g. "30:0,40:10,50:20,60:35,70:50,80:70,90:85,100:100"
@@ -214,7 +220,7 @@ enum FanCmd {
     },
     /// Return a fan (or both) to the firmware curve
     Reset {
-        /// cpu or gpu; both when omitted
+        /// cpu, gpu or mid; all when omitted
         #[arg(long)]
         fan: Option<Fan>,
         #[command(flatten)]
@@ -222,7 +228,7 @@ enum FanCmd {
     },
     /// Print the firmware's default curve for the current profile
     Default {
-        /// cpu or gpu
+        /// cpu, gpu or mid
         #[arg(long)]
         fan: Fan,
     },
@@ -334,9 +340,11 @@ fn parse_assignment(s: &str) -> Result<(String, i64), String> {
 /// Expand the short names used on the command line to attribute names.
 fn limit_name(name: &str) -> String {
     match name.to_ascii_lowercase().as_str() {
-        "pl1" => "ppt_pl1_spl",
-        "pl2" => "ppt_pl2_sppt",
+        "pl1" | "spl" => "ppt_pl1_spl",
+        "pl2" | "sppt" => "ppt_pl2_sppt",
         "pl3" | "fppt" => "ppt_pl3_fppt",
+        "apu" => "ppt_apu_sppt",
+        "platform" => "ppt_platform_sppt",
         "tgp" => "nv_tgp",
         "boost" => "nv_dynamic_boost",
         "temp" => "nv_temp_target",
@@ -482,6 +490,8 @@ fn execute(cli: Cli) -> Result<(), Failure> {
                 tgp,
                 boost,
                 temp,
+                apu,
+                platform,
                 other,
                 target,
             } => {
@@ -490,6 +500,8 @@ fn execute(cli: Cli) -> Result<(), Failure> {
                     ("pl1", pl1),
                     ("pl2", pl2),
                     ("pl3", pl3),
+                    ("apu", apu),
+                    ("platform", platform),
                     ("tgp", tgp),
                     ("boost", boost),
                     ("temp", temp),
@@ -500,8 +512,8 @@ fn execute(cli: Cli) -> Result<(), Failure> {
                 }
                 if limits.is_empty() {
                     return Err(Failure::Usage(
-                        "nothing to set: give at least one of --pl1, --pl2, --pl3, --tgp, \
-                         --boost, --temp or --set NAME=VALUE"
+                        "nothing to set: give at least one of --pl1, --pl2, --pl3, --apu, \
+                         --platform, --tgp, --boost, --temp or --set NAME=VALUE"
                             .into(),
                     ));
                 }
@@ -768,6 +780,12 @@ mod tests {
             "asus-helper fan show",
             "asus-helper fan set --fan cpu --curve 30:0,40:10,50:20,60:35,70:50,80:70,90:85,100:100 --mode Turbo",
             "asus-helper fan reset",
+            "asus-helper fan set --fan mid --curve 30:0,40:10,50:20,60:35,70:50,80:70,90:85,100:100",
+            "asus-helper lighting zones",
+            "asus-helper lighting zones lightbar off",
+            "asus-helper lighting zones rear-glow --sleep off --shutdown off",
+            "asus-helper lighting zones all on --boot off",
+            "asus-helper kbd state --sleep off",
             "asus-helper battery limit 80",
             "asus-helper battery full-charge",
             "asus-helper kbd brightness 2",
@@ -783,7 +801,7 @@ mod tests {
         }
         for args in [
             "asus-helper gpu set turbo",
-            "asus-helper fan set --fan mid --curve 1:1",
+            "asus-helper fan set --fan left --curve 1:1",
             "asus-helper overdrive maybe",
             "asus-helper battery limit 300",
         ] {

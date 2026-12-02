@@ -93,11 +93,13 @@ impl FwAttr {
     /// Human readable label and unit.
     pub fn label(&self) -> (String, &'static str) {
         let (label, unit) = match self.name.as_str() {
-            "ppt_pl1_spl" => ("CPU sustained (PL1)", "W"),
-            "ppt_pl2_sppt" => ("CPU boost (PL2)", "W"),
-            "ppt_pl3_fppt" => ("CPU fast boost (PL3)", "W"),
-            "ppt_apu_sppt" => ("APU sustained", "W"),
-            "ppt_platform_sppt" => ("Platform sustained", "W"),
+            // Intel calls the three CPU limits PL1 to PL3, AMD SPL, sPPT
+            // and fPPT. The last two only exist on all-AMD machines.
+            "ppt_pl1_spl" => ("CPU sustained (PL1 / SPL)", "W"),
+            "ppt_pl2_sppt" => ("CPU boost (PL2 / sPPT)", "W"),
+            "ppt_pl3_fppt" | "ppt_fppt" => ("CPU fast boost (PL3 / fPPT)", "W"),
+            "ppt_apu_sppt" => ("APU boost (sPPT)", "W"),
+            "ppt_platform_sppt" => ("Platform boost (sPPT)", "W"),
             "nv_tgp" => ("GPU power (TGP)", "W"),
             "nv_dynamic_boost" => ("GPU dynamic boost", "W"),
             "nv_temp_target" => ("GPU temperature target", "°C"),

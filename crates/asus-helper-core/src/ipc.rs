@@ -16,6 +16,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AutoMode, ModeConfig};
+use crate::devices::Accessory;
 use crate::error::{Error, ErrorKind};
 use crate::fan::{Fan, FanCurve};
 use crate::gpu::{GpuMode, Holder};
@@ -235,6 +236,8 @@ pub struct Sensors {
     pub gpu_active: bool,
     pub cpu_fan_rpm: Option<u32>,
     pub gpu_fan_rpm: Option<u32>,
+    #[serde(default)]
+    pub mid_fan_rpm: Option<u32>,
     pub battery_percent: Option<u8>,
     /// Positive while charging, negative while discharging.
     pub battery_power_w: Option<f32>,
@@ -393,6 +396,9 @@ pub struct Status {
     pub keyboard: Option<KeyboardStatus>,
     pub toggles: Vec<ToggleInfo>,
     pub sensors: Sensors,
+    /// Hardware that was recognised but cannot be controlled yet.
+    #[serde(default)]
+    pub accessories: Vec<Accessory>,
     /// Things the user should know about (pending reboot, config repairs).
     pub notices: Vec<String>,
 }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use asus_helper_core::attrs::ARMOURY_DIR;
-use asus_helper_core::fake::FakeMachine;
+use asus_helper_core::fake::{FakeMachine, FakeModel};
 use asus_helper_core::ipc::{Request, Response};
 use asus_helper_core::sysfs::WriteRecord;
 use asus_helper_core::SysFs;
@@ -36,8 +36,13 @@ pub struct Rig {
 impl Rig {
     /// Fake machine with firmware emulation; the daemon has not started yet.
     pub fn new() -> Self {
+        Self::model(FakeModel::default())
+    }
+
+    /// The same for another model family.
+    pub fn model(model: FakeModel) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let machine = FakeMachine::create(dir.path()).unwrap();
+        let machine = FakeMachine::create_model(dir.path(), model).unwrap();
         let fs = machine.fs();
         let daemon = Daemon::new(Self::options_for(&dir, &fs));
         Self {
@@ -50,7 +55,12 @@ impl Rig {
 
     /// Like [`Rig::new`] but already started, with the write log cleared.
     pub fn started() -> Self {
-        let mut rig = Self::new();
+        Self::started_model(FakeModel::default())
+    }
+
+    /// Like [`Rig::model`] but already started, with the write log cleared.
+    pub fn started_model(model: FakeModel) -> Self {
+        let mut rig = Self::model(model);
         let report = rig.daemon.startup();
         assert!(report.is_ok(), "{report:?}");
         rig.fs.clear_writes();

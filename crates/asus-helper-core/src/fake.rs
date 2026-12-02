@@ -15,20 +15,23 @@
 //!   different one or the machine reboots.
 //! * CPU power limits are only accepted while a custom fan curve is enabled.
 
+use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::attrs::{ARMOURY_DIR, LEGACY_DIR};
 use crate::aura::{Transport, HIDRAW_CLASS, REFUSE_SUFFIX};
+use crate::error::Error;
 use crate::error::{EBUSY, EINVAL, ENODEV};
 use crate::fan::{CURVE_POINTS, HWMON_CURVES};
 use crate::gpu::{PCI_DEVICES, PCI_RESCAN};
 use crate::keyboard::KBD_LED;
-use crate::profile::{Profile, PLATFORM_PROFILE, PLATFORM_PROFILE_CHOICES};
+use crate::profile::{Profile, LEGACY_THERMAL_POLICY, PLATFORM_PROFILE, PLATFORM_PROFILE_CHOICES};
 use crate::sysfs::{SysFs, WriteHook};
 
 const HWMON_FANS_DIR: &str = "/sys/class/hwmon/hwmon5";
@@ -37,6 +40,10 @@ const AC_DIR: &str = "/sys/class/power_supply/ACAD";
 const BAT_DIR: &str = "/sys/class/power_supply/BAT1";
 const DGPU_ADDR: &str = "0000:01:00.0";
 const DGPU_AUDIO_ADDR: &str = "0000:01:00.1";
+const POWER_SUPPLY_DIR: &str = "/sys/class/power_supply";
+const DMI_DIR: &str = "/sys/class/dmi/id";
+/// Which model a tree was built as (see [`FakeModel`]).
+const MODEL_FILE: &str = "/fake/model";
 /// Where detached PCI devices wait for a rescan.
 const PCI_STASH: &str = "/fake/pci-stash";
 /// Where the limits the kernel remembers for the other power source wait.
@@ -63,8 +70,104 @@ const TOUCHPAD_DESCRIPTOR: &[u8] = &[
     0xc0, 0xc0,
 ];
 
+/// A HID device with the vendor reports of ASUS hotkey keyboards (report
+/// 0x5a on page 0xff31) but no lighting report.
+const HOTKEY_DESCRIPTOR: &[u8] = &[
+    0x06, 0x31, 0xff, 0x09, 0x76, 0xa1, 0x01, 0x85, 0x5a, 0x19, 0x00, 0x2a, 0xff, 0x00, 0x15, 0x00,
+    0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x05, 0x81, 0x00, 0x19, 0x00, 0x2a, 0xff, 0x00, 0x15, 0x00,
+    0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x3f, 0xb1, 0x00, 0xc0,
+];
+/// The AniMe Matrix display: report 0x5e on page 0xff31, 639 bytes.
+const ANIME_DESCRIPTOR: &[u8] = &[
+    0x06, 0x31, 0xff, 0x09, 0x80, 0xa1, 0x01, 0x85, 0x5e, 0x19, 0x00, 0x2a, 0xff, 0x00, 0x15, 0x00,
+    0x26, 0xff, 0x00, 0x75, 0x08, 0x96, 0x7f, 0x02, 0x91, 0x00, 0x19, 0x00, 0x2a, 0xff, 0x00, 0x15,
+    0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x96, 0x7f, 0x02, 0xb1, 0x00, 0xc0,
+];
+
+/// The machines the simulation can stand in for. Each is the default tree
+/// (a Zephyrus G16) with the differences that matter for that family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FakeModel {
+    /// ROG Zephyrus G16 GU605CR: asus-armoury, an Aura USB keyboard, an
+    /// NVIDIA dGPU with a display MUX; CPU limits need an active fan curve.
+    #[default]
+    ZephyrusG16,
+    /// ROG Strix SCAR 18 G834JY: the same interfaces plus a third fan with
+    /// its own curve and a PL3 limit.
+    StrixScar,
+    /// ROG Zephyrus G14 GA402XV: an AMD machine with the fPPT, APU and
+    /// platform power limits, `k10temp`, and an AniMe Matrix display.
+    ZephyrusG14,
+    /// TUF Gaming A15 FA507NV on a kernel without asus-armoury and without
+    /// a platform profile: the old asus-nb-wmi files only, RGB over WMI.
+    TufA15,
+    /// Zenbook 14 UX3405MA: a profile and a charge limit; no fan curves, no
+    /// dGPU, no power limits, a plain white keyboard backlight.
+    Zenbook14,
+}
+
+impl FakeModel {
+    pub const ALL: [FakeModel; 5] = [
+        FakeModel::ZephyrusG16,
+        FakeModel::StrixScar,
+        FakeModel::ZephyrusG14,
+        FakeModel::TufA15,
+        FakeModel::Zenbook14,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FakeModel::ZephyrusG16 => "zephyrus-g16",
+            FakeModel::StrixScar => "strix-scar",
+            FakeModel::ZephyrusG14 => "zephyrus-g14",
+            FakeModel::TufA15 => "tuf-a15",
+            FakeModel::Zenbook14 => "zenbook-14",
+        }
+    }
+
+    /// DMI product and board name.
+    fn dmi(self) -> (&'static str, &'static str) {
+        match self {
+            FakeModel::ZephyrusG16 => ("ROG Zephyrus G16 GU605CR_GU605CR", "GU605CR"),
+            FakeModel::StrixScar => ("ROG Strix SCAR 18 G834JY_G834JY", "G834JY"),
+            FakeModel::ZephyrusG14 => ("ROG Zephyrus G14 GA402XV_GA402XV", "GA402XV"),
+            FakeModel::TufA15 => ("ASUS TUF Gaming A15 FA507NV_FA507NV", "FA507NV"),
+            FakeModel::Zenbook14 => ("ASUS Zenbook 14 UX3405MA_UX3405MA", "UX3405MA"),
+        }
+    }
+
+    /// Whether the kernel refuses CPU limits without an active fan curve.
+    fn requires_fan_curve(self) -> bool {
+        self == FakeModel::ZephyrusG16
+    }
+}
+
+impl fmt::Display for FakeModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for FakeModel {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Error> {
+        let wanted = s.trim().to_ascii_lowercase();
+        FakeModel::ALL
+            .into_iter()
+            .find(|m| m.as_str() == wanted)
+            .ok_or_else(|| {
+                let known: Vec<&str> = FakeModel::ALL.iter().map(|m| m.as_str()).collect();
+                Error::invalid(format!(
+                    "unknown model {s:?} (expected one of: {})",
+                    known.join(", ")
+                ))
+            })
+    }
+}
+
 /// Factory fan curves per profile: `(temperatures, duty percent)` for the
-/// CPU and the GPU fan.
+/// CPU fan, the GPU fan and (same as the GPU fan) the third fan.
 type DefaultCurve = ([u8; CURVE_POINTS], [u8; CURVE_POINTS]);
 
 fn factory_curve(profile: Profile, fan_index: u8) -> DefaultCurve {
@@ -108,21 +211,33 @@ pub struct FakeFirmware {
 
 impl Default for FakeFirmware {
     fn default() -> Self {
-        Self {
-            // True for the GU605CR in the kernel's model table.
-            requires_fan_curve: AtomicBool::new(true),
-        }
+        Self::for_model(FakeModel::default())
     }
 }
 
 impl FakeFirmware {
+    pub fn for_model(model: FakeModel) -> Self {
+        Self {
+            requires_fan_curve: AtomicBool::new(model.requires_fan_curve()),
+        }
+    }
+
+    /// The firmware of the model a tree was built as.
+    pub fn for_tree(root: &Path) -> Self {
+        let model = fs::read_to_string(root.join(MODEL_FILE.trim_start_matches('/')))
+            .ok()
+            .and_then(|name| name.parse().ok())
+            .unwrap_or_default();
+        Self::for_model(model)
+    }
+
     /// Whether CPU power limits are refused without an active fan curve.
     pub fn set_requires_fan_curve(&self, required: bool) {
         self.requires_fan_curve.store(required, Ordering::SeqCst);
     }
 
     fn any_curve_enabled(fs: &SysFs) -> bool {
-        (1..=2).any(|n| {
+        (1..=3).any(|n| {
             fs.read_opt(&format!("{HWMON_CURVES_DIR}/pwm{n}_enable"))
                 .as_deref()
                 == Some("1")
@@ -130,15 +245,60 @@ impl FakeFirmware {
     }
 
     fn disable_all_curves(fs: &SysFs) {
-        for n in 1..=2 {
-            let _ = fs.raw_write(&format!("{HWMON_CURVES_DIR}/pwm{n}_enable"), "2");
+        for n in 1..=3 {
+            let enable = format!("{HWMON_CURVES_DIR}/pwm{n}_enable");
+            if fs.exists(&enable) {
+                let _ = fs.raw_write(&enable, "2");
+            }
         }
     }
 
     fn current_profile(fs: &SysFs) -> Profile {
         fs.read_opt(PLATFORM_PROFILE)
             .and_then(|p| p.parse().ok())
+            .or_else(|| match fs.read_opt(LEGACY_THERMAL_POLICY).as_deref() {
+                Some("1") => Some(Profile::Performance),
+                Some("2") => Some(Profile::Quiet),
+                _ => None,
+            })
             .unwrap_or(Profile::Balanced)
+    }
+
+    /// Either flavour of a GPU switch: asus-armoury or asus-nb-wmi.
+    fn gpu_switch(fs: &SysFs, name: &str) -> Option<i64> {
+        fs.read_i64_opt(&format!("{ARMOURY_DIR}/{name}/current_value"))
+            .or_else(|| fs.read_i64_opt(&format!("{LEGACY_DIR}/{name}")))
+    }
+
+    /// The bounds `asus-wmi.c` enforces for the old attribute files.
+    fn check_legacy(&self, fs: &SysFs, file: &str, value: &str) -> io::Result<()> {
+        let value: i64 = value.trim().parse().map_err(|_| errno(EINVAL))?;
+        let range = match file {
+            "throttle_thermal_policy" => 0..=2,
+            "ppt_pl1_spl" | "ppt_pl2_sppt" | "ppt_fppt" => 5..=250,
+            "ppt_apu_sppt" | "ppt_platform_sppt" => 5..=130,
+            "nv_dynamic_boost" => 5..=25,
+            "nv_temp_target" => 75..=87,
+            "dgpu_disable" | "egpu_enable" | "gpu_mux_mode" | "panel_od" | "boot_sound"
+            | "mcu_powersave" => 0..=1,
+            _ => return Ok(()),
+        };
+        if !range.contains(&value) {
+            return Err(errno(EINVAL));
+        }
+        if file.starts_with("ppt_")
+            && self.requires_fan_curve.load(Ordering::SeqCst)
+            && !Self::any_curve_enabled(fs)
+        {
+            return Err(errno(EBUSY));
+        }
+        if file == "dgpu_disable" && value == 1 && Self::gpu_switch(fs, "gpu_mux_mode") == Some(0) {
+            return Err(errno(EBUSY));
+        }
+        if file == "gpu_mux_mode" && value == 0 && Self::gpu_switch(fs, "dgpu_disable") == Some(1) {
+            return Err(errno(ENODEV));
+        }
+        Ok(())
     }
 
     fn load_factory_curve(fs: &SysFs, fan_index: u8) {
@@ -252,7 +412,13 @@ impl WriteHook for FakeFirmware {
         {
             return Self::check_curve_file(fs, file, value);
         }
-        if path == format!("{BAT_DIR}/charge_control_end_threshold") {
+        if let Some(file) = path
+            .strip_prefix(LEGACY_DIR)
+            .and_then(|r| r.strip_prefix('/'))
+        {
+            return self.check_legacy(fs, file, value);
+        }
+        if path.starts_with(POWER_SUPPLY_DIR) && path.ends_with("/charge_control_end_threshold") {
             return match value.trim().parse::<u32>() {
                 Ok(v) if v <= 100 => Ok(()),
                 _ => Err(errno(EINVAL)),
@@ -284,7 +450,7 @@ impl WriteHook for FakeFirmware {
 
     fn after_write(&self, fs: &SysFs, path: &str, value: &str) {
         let value = value.trim();
-        if path == PLATFORM_PROFILE {
+        if path == PLATFORM_PROFILE || path == LEGACY_THERMAL_POLICY {
             // A thermal policy write disables every custom fan curve.
             Self::disable_all_curves(fs);
             return;
@@ -336,10 +502,7 @@ impl WriteHook for FakeFirmware {
         }
         if path == PCI_RESCAN {
             // Devices only come back when the firmware has the dGPU enabled.
-            let disabled = fs
-                .read_i64_opt(&format!("{ARMOURY_DIR}/dgpu_disable/current_value"))
-                .unwrap_or(0)
-                != 0;
+            let disabled = Self::gpu_switch(fs, "dgpu_disable").unwrap_or(0) != 0;
             if disabled {
                 return;
             }
@@ -363,10 +526,21 @@ pub struct FakeMachine {
 }
 
 impl FakeMachine {
-    /// Build the tree below `root` (which must exist).
+    /// Build the default machine (a Zephyrus G16) below `root`, which must
+    /// exist.
     pub fn create(root: &Path) -> io::Result<Self> {
-        let machine = Self::open(root);
+        Self::create_model(root, FakeModel::default())
+    }
+
+    /// Build the tree of `model` below `root` (which must exist).
+    pub fn create_model(root: &Path, model: FakeModel) -> io::Result<Self> {
+        let machine = Self {
+            root: root.to_path_buf(),
+            firmware: Arc::new(FakeFirmware::for_model(model)),
+        };
         machine.populate()?;
+        machine.specialise(model)?;
+        machine.set(MODEL_FILE, model.as_str());
         Ok(machine)
     }
 
@@ -374,8 +548,13 @@ impl FakeMachine {
     pub fn open(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
-            firmware: Arc::new(FakeFirmware::default()),
+            firmware: Arc::new(FakeFirmware::for_tree(root)),
         }
+    }
+
+    /// The model this tree was built as.
+    pub fn model(&self) -> FakeModel {
+        self.get(MODEL_FILE).parse().unwrap_or_default()
     }
 
     pub fn root(&self) -> &Path {
@@ -444,14 +623,18 @@ impl FakeMachine {
     /// remembered values for AC and one for battery). The firmware itself
     /// holds a single value per limit, which the kernel cannot read back.
     pub fn set_ac(&self, online: bool) {
-        let was_online = self.get(&format!("{AC_DIR}/online")) != "0";
-        self.set(&format!("{AC_DIR}/online"), if online { "1" } else { "0" });
+        let (ac_dir, bat_dir) = self.power_supplies();
+        let was_online = self.get(&format!("{ac_dir}/online")) != "0";
+        self.set(&format!("{ac_dir}/online"), if online { "1" } else { "0" });
         self.set(
-            &format!("{BAT_DIR}/status"),
+            &format!("{bat_dir}/status"),
             if online { "Full" } else { "Discharging" },
         );
         for (attr, min, max) in AC_ONLY_TUNABLES {
             let dir = format!("{ARMOURY_DIR}/{attr}");
+            if !self.real(&dir).exists() {
+                continue;
+            }
             for (file, on_ac) in [("min_value", min), ("max_value", max)] {
                 self.set(&format!("{dir}/{file}"), if online { on_ac } else { "0" });
             }
@@ -479,6 +662,31 @@ impl FakeMachine {
                 self.get(&format!("{dir}/default_value"))
             };
             self.set(&current, &value);
+        }
+    }
+
+    /// Directories of the mains adapter and the battery, whatever this model
+    /// calls them.
+    fn power_supplies(&self) -> (String, String) {
+        let find = |kind: &str, fallback: &str| {
+            fs::read_dir(self.real(POWER_SUPPLY_DIR))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| format!("{POWER_SUPPLY_DIR}/{}", e.file_name().to_string_lossy()))
+                .find(|dir| self.get(&format!("{dir}/type")) == kind)
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        (find("Mains", AC_DIR), find("Battery", BAT_DIR))
+    }
+
+    /// Delete a file or a whole directory of the tree.
+    fn remove(&self, path: &str) {
+        let real = self.real(path);
+        if real.is_dir() {
+            let _ = fs::remove_dir_all(real);
+        } else {
+            let _ = fs::remove_file(real);
         }
     }
 
@@ -619,6 +827,212 @@ impl FakeMachine {
         }
     }
 
+    fn set_dmi(&self, model: FakeModel) {
+        let (product, board) = model.dmi();
+        self.set(&format!("{DMI_DIR}/product_name"), &format!("{product}\n"));
+        self.set(&format!("{DMI_DIR}/board_name"), &format!("{board}\n"));
+        let family = product
+            .split(' ')
+            .take_while(|w| *w != board)
+            .collect::<Vec<_>>();
+        self.set(
+            &format!("{DMI_DIR}/product_family"),
+            &format!("{}\n", family.join(" ")),
+        );
+        self.set(
+            &format!("{DMI_DIR}/bios_version"),
+            &format!("{board}.308\n"),
+        );
+    }
+
+    /// Turn the default tree into another model.
+    fn specialise(&self, model: FakeModel) -> io::Result<()> {
+        self.set_dmi(model);
+        let plain = SysFs::with_root(&self.root);
+        match model {
+            FakeModel::ZephyrusG16 => {}
+            FakeModel::StrixScar => {
+                // A third fan with its own curve, and a PL3 limit.
+                self.set(&format!("{HWMON_FANS_DIR}/fan3_input"), "0");
+                self.set(&format!("{HWMON_FANS_DIR}/fan3_label"), "mid_fan");
+                self.set(&format!("{HWMON_CURVES_DIR}/pwm3_enable"), "2");
+                for point in 1..=CURVE_POINTS {
+                    for what in ["temp", "pwm"] {
+                        self.set(
+                            &format!("{HWMON_CURVES_DIR}/pwm3_auto_point{point}_{what}"),
+                            "0",
+                        );
+                    }
+                }
+                FakeFirmware::load_factory_curve(&plain, 3);
+                self.armoury_int(
+                    "ppt_pl1_spl",
+                    80,
+                    80,
+                    28,
+                    140,
+                    "Set the CPU slow package limit",
+                );
+                self.armoury_int(
+                    "ppt_pl2_sppt",
+                    175,
+                    175,
+                    28,
+                    175,
+                    "Set the CPU fast package limit",
+                );
+                self.armoury_int(
+                    "ppt_pl3_fppt",
+                    175,
+                    175,
+                    28,
+                    175,
+                    "Set the CPU fastest package limit",
+                );
+                self.armoury_int(
+                    "nv_tgp",
+                    150,
+                    150,
+                    80,
+                    150,
+                    "Set the additional TGP on top of the base TGP",
+                );
+            }
+            FakeModel::ZephyrusG14 => {
+                self.amd_platform();
+                self.remove(&format!("{ARMOURY_DIR}/nv_tgp"));
+                self.remove(&format!("{ARMOURY_DIR}/nv_base_tgp"));
+                self.armoury_int(
+                    "ppt_pl1_spl",
+                    80,
+                    80,
+                    15,
+                    80,
+                    "Set the CPU slow package limit",
+                );
+                self.armoury_int(
+                    "ppt_pl2_sppt",
+                    80,
+                    80,
+                    25,
+                    80,
+                    "Set the CPU fast package limit",
+                );
+                self.armoury_int(
+                    "ppt_pl3_fppt",
+                    80,
+                    80,
+                    35,
+                    80,
+                    "Set the CPU fastest package limit",
+                );
+                self.armoury_int("ppt_apu_sppt", 70, 70, 15, 80, "Set the APU package limit");
+                self.armoury_int(
+                    "ppt_platform_sppt",
+                    100,
+                    100,
+                    30,
+                    115,
+                    "Set the platform package limit",
+                );
+                self.add_hid_device(
+                    "hidraw2",
+                    0x0b05,
+                    0x193b,
+                    "ASUSTeK Computer Inc. GA402 AniMe Matrix",
+                    ANIME_DESCRIPTOR,
+                );
+            }
+            FakeModel::TufA15 => {
+                self.amd_platform();
+                // An older kernel: no firmware-attributes class and no ACPI
+                // platform profile, only the asus-nb-wmi files.
+                self.remove("/sys/class/firmware-attributes");
+                self.remove(PLATFORM_PROFILE);
+                self.remove(PLATFORM_PROFILE_CHOICES);
+                self.remove("/sys/module/asus_armoury");
+                self.set(LEGACY_THERMAL_POLICY, "0");
+                for (file, value) in [
+                    ("ppt_pl1_spl", "65"),
+                    ("ppt_pl2_sppt", "80"),
+                    ("ppt_fppt", "90"),
+                    ("ppt_apu_sppt", "45"),
+                    ("ppt_platform_sppt", "90"),
+                    ("nv_dynamic_boost", "20"),
+                    ("nv_temp_target", "87"),
+                ] {
+                    self.set(&format!("{LEGACY_DIR}/{file}"), value);
+                }
+                self.set("/proc/sys/kernel/osrelease", "6.6.87-1-lts\n");
+                // RGB through WMI; the keyboard is not a HID lighting device.
+                self.remove_aura();
+                self.add_hid_device(
+                    "hidraw0",
+                    0x2808,
+                    0x0219,
+                    "ASUF1209:00 2808:0219",
+                    TOUCHPAD_DESCRIPTOR,
+                );
+            }
+            FakeModel::Zenbook14 => {
+                self.remove("/sys/class/firmware-attributes");
+                self.remove("/sys/module/asus_armoury");
+                self.remove(LEGACY_DIR);
+                self.set(LEGACY_THERMAL_POLICY, "0");
+                self.set(PLATFORM_PROFILE, "balanced\n");
+                // One fan with a tachometer and nothing to tune.
+                self.remove(HWMON_CURVES_DIR);
+                for file in ["fan2_input", "fan2_label", "pwm2_enable"] {
+                    self.remove(&format!("{HWMON_FANS_DIR}/{file}"));
+                }
+                // A white backlight and a hotkey HID device without lighting.
+                for file in [
+                    "kbd_rgb_mode",
+                    "kbd_rgb_mode_index",
+                    "kbd_rgb_state",
+                    "kbd_rgb_state_index",
+                ] {
+                    self.remove(&format!("{KBD_LED}/{file}"));
+                }
+                self.remove_aura();
+                self.add_hid_device(
+                    "hidraw0",
+                    0x0b05,
+                    0x1b2c,
+                    "ASUS Zenbook hotkeys",
+                    HOTKEY_DESCRIPTOR,
+                );
+                // Integrated graphics only.
+                self.remove(&format!("{PCI_DEVICES}/{DGPU_ADDR}"));
+                self.remove(&format!("{PCI_DEVICES}/{DGPU_AUDIO_ADDR}"));
+                // Differently named power supplies.
+                let class = self.real(POWER_SUPPLY_DIR);
+                fs::rename(class.join("ACAD"), class.join("AC0"))?;
+                fs::rename(class.join("BAT1"), class.join("BAT0"))?;
+                self.remove("/sys/class/hwmon/hwmon0");
+                self.hwmon(0, "AC0");
+                self.remove("/sys/class/hwmon/hwmon3");
+                self.hwmon(3, "BAT0");
+            }
+        }
+        Ok(())
+    }
+
+    /// An AMD processor: `k10temp` instead of `coretemp`, a Radeon iGPU.
+    fn amd_platform(&self) {
+        self.remove("/sys/class/hwmon/hwmon8");
+        let k10temp = self.hwmon(8, "k10temp");
+        self.set(&format!("{k10temp}/temp1_input"), "49000");
+        self.set(&format!("{k10temp}/temp1_label"), "Tctl");
+        self.remove(&format!("{PCI_DEVICES}/0000:00:02.0"));
+        let _ = self.pci_device(
+            "0000:65:00.0",
+            "0x1002",
+            "0x030000",
+            &["card1", "renderD128"],
+        );
+    }
+
     fn hwmon(&self, index: u32, name: &str) -> String {
         let dir = format!("/sys/class/hwmon/hwmon{index}");
         self.set(&format!("{dir}/name"), name);
@@ -639,12 +1053,26 @@ impl FakeMachine {
     }
 
     fn populate(&self) -> io::Result<()> {
-        // DMI
-        self.set("/sys/class/dmi/id/board_name", "GU605CR\n");
-        self.set(
-            "/sys/class/dmi/id/product_name",
-            "ROG Zephyrus G16 GU605CR_GU605CR\n",
-        );
+        // DMI. The serial numbers are here so that tests can prove that
+        // nothing ever reads them.
+        for (file, value) in [
+            ("sys_vendor", "ASUSTeK COMPUTER INC."),
+            ("board_vendor", "ASUSTeK COMPUTER INC."),
+            ("product_family", "ROG Zephyrus G16"),
+            ("bios_vendor", "American Megatrends International, LLC."),
+            ("bios_version", "GU605CR.308"),
+            ("bios_date", "03/14/2025"),
+            ("product_serial", "S3CRETSERIAL0001"),
+            ("board_serial", "S3CRETBOARD00002"),
+            ("product_uuid", "5ec2e7aa-0000-4000-8000-5ec2e7000003"),
+        ] {
+            self.set(&format!("{DMI_DIR}/{file}"), &format!("{value}\n"));
+        }
+        self.set_dmi(FakeModel::ZephyrusG16);
+        self.set("/proc/sys/kernel/osrelease", "7.3.6-3-cachyos\n");
+        for module in ["asus_wmi", "asus_nb_wmi", "asus_armoury", "hid_asus"] {
+            self.mkdir(&format!("/sys/module/{module}"))?;
+        }
 
         // Performance profile
         self.set(PLATFORM_PROFILE, "quiet\n");

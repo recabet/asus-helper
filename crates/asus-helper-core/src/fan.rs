@@ -38,16 +38,19 @@ pub const ENABLE_RESET_DEFAULT: u8 = 3;
 pub enum Fan {
     Cpu,
     Gpu,
+    /// The third ("mid") fan some larger models have.
+    Mid,
 }
 
 impl Fan {
-    pub const ALL: [Fan; 2] = [Fan::Cpu, Fan::Gpu];
+    pub const ALL: [Fan; 3] = [Fan::Cpu, Fan::Gpu, Fan::Mid];
 
     /// hwmon channel number (`pwm1`, `fan1_input`, ...).
     pub fn index(self) -> u8 {
         match self {
             Fan::Cpu => 1,
             Fan::Gpu => 2,
+            Fan::Mid => 3,
         }
     }
 
@@ -55,6 +58,7 @@ impl Fan {
         match self {
             Fan::Cpu => "CPU",
             Fan::Gpu => "GPU",
+            Fan::Mid => "Mid",
         }
     }
 
@@ -62,6 +66,7 @@ impl Fan {
         match self {
             Fan::Cpu => "cpu_fan",
             Fan::Gpu => "gpu_fan",
+            Fan::Mid => "mid_fan",
         }
     }
 }
@@ -71,6 +76,7 @@ impl fmt::Display for Fan {
         f.write_str(match self {
             Fan::Cpu => "cpu",
             Fan::Gpu => "gpu",
+            Fan::Mid => "mid",
         })
     }
 }
@@ -82,8 +88,9 @@ impl FromStr for Fan {
         match s.trim().to_ascii_lowercase().as_str() {
             "cpu" => Ok(Fan::Cpu),
             "gpu" => Ok(Fan::Gpu),
+            "mid" | "middle" | "system" => Ok(Fan::Mid),
             other => Err(Error::invalid(format!(
-                "unknown fan {other:?} (expected cpu or gpu)"
+                "unknown fan {other:?} (expected cpu, gpu or mid)"
             ))),
         }
     }

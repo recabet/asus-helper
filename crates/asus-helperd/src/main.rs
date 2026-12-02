@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context};
 use asus_helper_core::config::DEFAULT_CONFIG_PATH;
-use asus_helper_core::fake::{FakeFirmware, FakeMachine};
+use asus_helper_core::fake::{FakeFirmware, FakeMachine, FakeModel};
 use asus_helper_core::{ipc, SysFs};
 use asus_helperd::{Daemon, Options, ServerOptions};
 use clap::Parser;
@@ -44,6 +44,12 @@ struct Args {
     /// configuration and state live in DIR too unless given explicitly.
     #[arg(long, value_name = "DIR")]
     simulate: Option<PathBuf>,
+
+    /// Which laptop to simulate when DIR is created: zephyrus-g16 (default),
+    /// strix-scar (third fan), zephyrus-g14 (AMD), tuf-a15 (old kernel
+    /// interfaces) or zenbook-14 (profile and charge limit only).
+    #[arg(long, value_name = "MODEL", requires = "simulate", default_value_t)]
+    model: FakeModel,
 }
 
 fn init_logging() {
@@ -80,17 +86,18 @@ fn notify_ready() {
 }
 
 /// Paths and filesystem handle for `--simulate`.
-fn simulated(dir: &std::path::Path) -> anyhow::Result<SysFs> {
+fn simulated(dir: &std::path::Path, model: FakeModel) -> anyhow::Result<SysFs> {
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let dir = dir
         .canonicalize()
         .with_context(|| format!("cannot resolve {}", dir.display()))?;
     if !dir.join("sys").exists() {
-        FakeMachine::create(&dir)
+        FakeMachine::create_model(&dir, model)
             .with_context(|| format!("cannot create a simulated machine in {}", dir.display()))?;
-        info!("created a simulated machine in {}", dir.display());
+        info!("created a simulated {model} in {}", dir.display());
     }
-    Ok(SysFs::with_root(dir).with_hook(Arc::new(FakeFirmware::default())))
+    let firmware = FakeFirmware::for_tree(&dir);
+    Ok(SysFs::with_root(dir).with_hook(Arc::new(firmware)))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -98,7 +105,7 @@ fn main() -> anyhow::Result<()> {
     init_logging();
 
     let fs = if let Some(dir) = args.simulate.take() {
-        let fs = simulated(&dir)?;
+        let fs = simulated(&dir, args.model)?;
         let root = fs.root().to_path_buf();
         if args.socket.is_none() && std::env::var_os(ipc::SOCKET_ENV).is_none() {
             args.socket = Some(root.join("asus-helper.sock"));
@@ -124,7 +131,8 @@ fn main() -> anyhow::Result<()> {
         } else if std::env::var_os("ASUS_HELPER_FAKE_FIRMWARE")
             .is_some_and(|v| !v.is_empty() && v != "0")
         {
-            fs = fs.with_hook(Arc::new(FakeFirmware::default()));
+            let firmware = FakeFirmware::for_tree(fs.root());
+            fs = fs.with_hook(Arc::new(firmware));
             info!("firmware emulation enabled");
         }
         fs

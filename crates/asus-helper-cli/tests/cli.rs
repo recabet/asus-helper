@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use asus_helper_core::attrs::ARMOURY_DIR;
-use asus_helper_core::fake::FakeMachine;
+use asus_helper_core::fake::{FakeMachine, FakeModel};
 use asus_helperd::{Daemon, Options, ServerHandle, ServerOptions};
 
 const PROFILE: &str = "/sys/firmware/acpi/platform_profile";
@@ -25,8 +25,12 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
+        Self::model(FakeModel::default())
+    }
+
+    fn model(model: FakeModel) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let machine = FakeMachine::create(dir.path()).unwrap();
+        let machine = FakeMachine::create_model(dir.path(), model).unwrap();
         let mut opts = Options::new(
             machine.fs(),
             dir.path().join("etc/asus-helper/config.toml"),
@@ -101,10 +105,11 @@ fn status_in_text_and_json() {
         "firmware profile: balanced",
         "Standard",
         "GPU asleep",
-        "CPU boost (PL2)",
+        "CPU boost (PL2 / sPPT)",
         "38..110",
         "charge limit 100 %",
         "Panel overdrive: on",
+        "Slash lighting (0b05:19b6 on hidraw0): not supported yet",
     ] {
         assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
     }
@@ -114,6 +119,110 @@ fn status_in_text_and_json() {
     assert_eq!(json["gpu"]["effective"], "standard");
     assert_eq!(json["sensors"]["ac_online"], true);
     assert!(json["limits"].as_array().unwrap().len() >= 5);
+}
+
+/// The row labels (first column) of a status printout.
+fn status_rows(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|l| !l.starts_with(' ') && !l.is_empty())
+        .filter_map(|l| l.split_whitespace().next())
+        .collect()
+}
+
+#[test]
+fn status_shows_only_what_a_model_has() {
+    // A Zenbook: profile, battery and a plain backlight.
+    let bench = Bench::model(FakeModel::Zenbook14);
+    let text = bench.ok(&["status"]);
+    assert_eq!(
+        status_rows(&text),
+        [
+            "asus-helper",
+            "Mode",
+            "Sensors",
+            "Battery",
+            "Keyboard",
+            "Notices"
+        ],
+        "{text}"
+    );
+    assert!(text.contains("Zenbook 14 UX3405MA"), "{text}");
+    assert!(text.contains("CPU 51 °C, fan 0 rpm"), "{text}");
+    assert!(
+        !text.contains("GPU") && !text.contains("lighting"),
+        "{text}"
+    );
+    // Commands for missing hardware say so instead of failing oddly.
+    assert!(bench
+        .ok(&["limits", "get"])
+        .contains("no adjustable power limits"));
+    let fans = bench.ok(&["fan", "show"]);
+    assert!(fans.contains("cpu fan: 0 rpm"), "{fans}");
+    assert!(fans.contains("custom curves are not supported"), "{fans}");
+    assert!(!fans.contains("gpu") && !fans.contains("mid"), "{fans}");
+    assert!(bench
+        .ok(&["gpu", "get"])
+        .contains("not supported on this machine"));
+    assert!(bench.ok(&["lighting", "zones"]).contains("no lighting"));
+    let (code, err) = bench.fail(&["gpu", "set", "eco"]);
+    assert_eq!(code, 1, "{err}");
+    let (code, err) = bench.fail(&["kbd", "rgb", "--color", "ff0000"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("not supported on this machine"), "{err}");
+    bench.ok(&["mode", "set", "turbo"]);
+    bench.ok(&["battery", "limit", "60"]);
+
+    // A TUF on an old kernel: everything through the legacy files.
+    let bench = Bench::model(FakeModel::TufA15);
+    let text = bench.ok(&["status"]);
+    for needle in [
+        "TUF Gaming A15",
+        "CPU fast boost (PL3 / fPPT)",
+        "APU boost (sPPT)",
+        "5..250",
+        "lighting over WMI",
+        "Panel overdrive: on",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    assert!(!text.contains("Other"), "{text}");
+    bench.ok(&["limits", "set", "--apu", "40", "--platform", "80"]);
+    let shown = bench.ok(&["limits", "get"]);
+    assert!(shown.contains("40 W") && shown.contains("80 W"), "{shown}");
+
+    // A Strix with a third fan.
+    let bench = Bench::model(FakeModel::StrixScar);
+    let text = bench.ok(&["status"]);
+    assert!(text.contains("Mid fan 0 rpm"), "{text}");
+    assert!(text.contains("mid firmware curve"), "{text}");
+    bench.ok(&[
+        "fan",
+        "set",
+        "--fan",
+        "mid",
+        "--curve",
+        "30:0,40:5,50:10,60:20,70:35,80:55,90:70,100:100",
+    ]);
+    assert!(bench.ok(&["fan", "show"]).contains("mid fan"));
+    let (code, err) = bench.fail(&[
+        "fan",
+        "set",
+        "--fan",
+        "mid",
+        "--curve",
+        "30:0,40:0,50:0,60:0,70:0,80:0,90:5,100:10",
+    ]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("--force"), "{err}");
+
+    // An AMD Zephyrus with an AniMe Matrix.
+    let bench = Bench::model(FakeModel::ZephyrusG14);
+    let text = bench.ok(&["status"]);
+    assert!(
+        text.contains("AniMe Matrix display (0b05:193b on hidraw2): not supported yet"),
+        "{text}"
+    );
+    assert!(text.contains("Platform boost (sPPT)"), "{text}");
 }
 
 #[test]

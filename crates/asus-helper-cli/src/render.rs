@@ -21,12 +21,12 @@ fn on_off(value: bool) -> &'static str {
     }
 }
 
-fn temp(value: Option<f32>) -> String {
-    value.map_or_else(|| "n/a".into(), |t| format!("{t:.0} °C"))
-}
-
 fn rpm(value: Option<u32>) -> String {
     value.map_or_else(|| "n/a".into(), |r| format!("{r} rpm"))
+}
+
+fn temp(value: Option<f32>) -> String {
+    value.map_or_else(|| "n/a".into(), |t| format!("{t:.0} °C"))
 }
 
 /// The mode named `name`, or the active one.
@@ -196,7 +196,7 @@ fn limit_value(
 fn limit_line(limit: &LimitInfo, mode: Option<&ModeConfig>, active: bool) -> String {
     let (value, notes) = limit_value(limit, mode, active);
     format!(
-        "{:<18} {:<26} {:>16}  ({})",
+        "{:<18} {:<28} {:>16}  ({})",
         limit.name,
         limit.label,
         value,
@@ -311,13 +311,19 @@ pub fn lighting_zones(keyboard: Option<&KeyboardStatus>) -> String {
 }
 
 pub fn sensors(sensors: &Sensors, has_gpu: bool) -> Vec<String> {
-    let mut lines = vec![format!(
-        "CPU {}, fan {}",
-        temp(sensors.cpu_temp),
-        rpm(sensors.cpu_fan_rpm)
+    // Fans a machine does not report are left out rather than shown as n/a.
+    let with_fan = |mut line: String, fan: Option<u32>| {
+        if let Some(fan) = fan {
+            let _ = write!(line, ", fan {fan} rpm");
+        }
+        line
+    };
+    let mut lines = vec![with_fan(
+        format!("CPU {}", temp(sensors.cpu_temp)),
+        sensors.cpu_fan_rpm,
     )];
-    if has_gpu || sensors.gpu_fan_rpm.is_some() {
-        let mut gpu = if sensors.gpu_active {
+    if has_gpu {
+        let gpu = if sensors.gpu_active {
             let mut parts = vec![temp(sensors.gpu_temp)];
             if let Some(power) = sensors.gpu_power_w {
                 parts.push(format!("{power:.1} W"));
@@ -329,8 +335,12 @@ pub fn sensors(sensors: &Sensors, has_gpu: bool) -> Vec<String> {
         } else {
             "GPU asleep".to_string()
         };
-        let _ = write!(gpu, ", fan {}", rpm(sensors.gpu_fan_rpm));
-        lines.push(gpu);
+        lines.push(with_fan(gpu, sensors.gpu_fan_rpm));
+    } else if let Some(fan) = sensors.gpu_fan_rpm {
+        lines.push(format!("Second fan {fan} rpm"));
+    }
+    if let Some(fan) = sensors.mid_fan_rpm {
+        lines.push(format!("Mid fan {fan} rpm"));
     }
     lines
 }
@@ -396,7 +406,7 @@ pub fn status(status: &Status) -> String {
         row(
             &mut out,
             if i == 0 { "Limits" } else { "" },
-            format!("{:<26} {:>16}  ({})", limit.label, value, notes.join(", ")),
+            format!("{:<28} {:>16}  ({})", limit.label, value, notes.join(", ")),
         );
     }
 
@@ -438,6 +448,14 @@ pub fn status(status: &Status) -> String {
             &mut out,
             if i == 0 { "Switches" } else { "" },
             format!("{}: {value}", toggle.label),
+        );
+    }
+
+    for (i, accessory) in status.accessories.iter().enumerate() {
+        row(
+            &mut out,
+            if i == 0 { "Other" } else { "" },
+            accessory.to_string(),
         );
     }
 

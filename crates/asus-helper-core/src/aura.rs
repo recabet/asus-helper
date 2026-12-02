@@ -222,9 +222,19 @@ pub struct ReportSizes {
     pub feature: usize,
 }
 
-/// Find the reports with `report_id` that a HID report descriptor declares
-/// on `usage_page`. `None` when there are none.
-pub fn report_sizes(descriptor: &[u8], report_id: u8, usage_page: u16) -> Option<ReportSizes> {
+/// One report of a HID report descriptor, as far as it lies on one usage
+/// page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportInfo {
+    /// Report ID (0 when the device does not use report IDs).
+    pub id: u8,
+    pub usage_page: u16,
+    pub sizes: ReportSizes,
+}
+
+/// Every report a HID report descriptor declares, per usage page, in order
+/// of first appearance.
+pub fn reports(descriptor: &[u8]) -> Vec<ReportInfo> {
     #[derive(Clone, Copy, Default)]
     struct Globals {
         usage_page: u32,
@@ -238,9 +248,8 @@ pub fn report_sizes(descriptor: &[u8], report_id: u8, usage_page: u16) -> Option
 
     let mut globals = Globals::default();
     let mut stack: Vec<Globals> = Vec::new();
-    // Bits per report type: input, output, feature.
-    let mut bits = [0u64; 3];
-    let mut found = false;
+    // (report ID, usage page, bits per report type: input, output, feature)
+    let mut found: Vec<(u32, u32, [u64; 3])> = Vec::new();
 
     let mut i = 0;
     while i < descriptor.len() {
@@ -281,35 +290,58 @@ pub fn report_sizes(descriptor: &[u8], report_id: u8, usage_page: u16) -> Option
                 }
             }
             // Main items that add fields to a report
-            (0, INPUT | OUTPUT | FEATURE)
-                if globals.report_id == u32::from(report_id)
-                    && globals.usage_page == u32::from(usage_page) =>
-            {
+            (0, INPUT | OUTPUT | FEATURE) => {
+                let key = (globals.report_id, globals.usage_page);
+                let index = found
+                    .iter()
+                    .position(|(id, page, _)| (*id, *page) == key)
+                    .unwrap_or_else(|| {
+                        found.push((key.0, key.1, [0; 3]));
+                        found.len() - 1
+                    });
                 let slot = match tag {
                     INPUT => 0,
                     OUTPUT => 1,
                     _ => 2,
                 };
-                bits[slot] = bits[slot].saturating_add(
+                let bits = &mut found[index].2[slot];
+                *bits = bits.saturating_add(
                     u64::from(globals.report_size) * u64::from(globals.report_count),
                 );
-                found = true;
             }
             _ => {}
         }
     }
 
     let bytes = |bits: u64| usize::try_from(bits.div_ceil(8)).unwrap_or(usize::MAX);
-    found.then(|| ReportSizes {
-        input: bytes(bits[0]),
-        output: bytes(bits[1]),
-        feature: bytes(bits[2]),
-    })
+    found
+        .into_iter()
+        .filter_map(|(id, page, bits)| {
+            Some(ReportInfo {
+                id: u8::try_from(id).ok()?,
+                usage_page: u16::try_from(page).ok()?,
+                sizes: ReportSizes {
+                    input: bytes(bits[0]),
+                    output: bytes(bits[1]),
+                    feature: bytes(bits[2]),
+                },
+            })
+        })
+        .collect()
+}
+
+/// Find the reports with `report_id` that a HID report descriptor declares
+/// on `usage_page`. `None` when there are none.
+pub fn report_sizes(descriptor: &[u8], report_id: u8, usage_page: u16) -> Option<ReportSizes> {
+    reports(descriptor)
+        .into_iter()
+        .find(|r| r.id == report_id && r.usage_page == usage_page)
+        .map(|r| r.sizes)
 }
 
 /// Bus, vendor and product from the `HID_ID=` line of a HID uevent file,
 /// plus the device name when present.
-fn parse_uevent(uevent: &str) -> Option<(u32, u32, Option<String>)> {
+pub(crate) fn parse_uevent(uevent: &str) -> Option<(u32, u32, Option<String>)> {
     let mut ids = None;
     let mut name = None;
     for line in uevent.lines() {
