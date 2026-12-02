@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: 0BSD
+# Maintainer: Your Name <you at example dot org>
+#
+# Builds asus-helper from a tagged release tarball. Before the first upload:
+# put the real project URL in `url`, your name above, and run `updpkgsums`.
+
+pkgname=asus-helper
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Performance modes, fan curves, GPU mode, battery limit and keyboard lighting for ASUS laptops (daemon, CLI and panel)"
+arch=('x86_64')
+url="https://github.com/OWNER/asus-helper"
+license=('GPL-3.0-or-later')
+depends=(
+    'gcc-libs'
+    'glibc'
+    'hicolor-icon-theme'
+    'libglvnd'      # libEGL/libGL, opened at run time by the panel
+    'libxkbcommon'
+    'wayland'
+)
+makedepends=('cargo')
+optdepends=(
+    'libx11: the panel on X11'
+    'libxcursor: the panel on X11'
+    'libxi: the panel on X11'
+    'libnotify: error notifications from the tray icon (notify-send)'
+    'nvidia-utils: temperature and power of an NVIDIA dGPU (nvidia-smi)'
+    'power-profiles-daemon: works alongside; asus-helper follows its profile changes'
+)
+install=asus-helper.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    # Everything runs against a simulated machine in a temporary directory.
+    cargo test --frozen --workspace
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 -t "$pkgdir/usr/bin" \
+        target/release/asus-helperd \
+        target/release/asus-helper \
+        target/release/asus-helper-gui
+
+    # The unit in the source tree is written for /usr/local.
+    install -Dm644 packaging/asus-helperd.service \
+        "$pkgdir/usr/lib/systemd/system/asus-helperd.service"
+    sed -i 's|/usr/local/|/usr/|g' \
+        "$pkgdir/usr/lib/systemd/system/asus-helperd.service"
+
+    install -Dm644 packaging/asus-helper.desktop \
+        "$pkgdir/usr/share/applications/asus-helper.desktop"
+    install -Dm644 packaging/asus-helper.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/asus-helper.svg"
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" \
+        README.md CHANGELOG.md packaging/asus-helper-tray.desktop
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,12 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 [Desktop Entry]
 Type=Application
 Version=1.0
 Name=asus-helper
 GenericName=Laptop Control
-Comment=Performance modes, fan curves, GPU mode and battery limit for ASUS ROG laptops
-Exec=asus-helper-gui
+Comment=Performance modes, fan curves, GPU mode, battery limit and keyboard lighting for ASUS laptops
+Exec=asus-helper-gui --show
 Icon=asus-helper
 Terminal=false
 Categories=Settings;HardwareSettings;
-Keywords=asus;rog;fan;performance;gpu;battery;turbo;silent;
+Keywords=asus;rog;tuf;zenbook;vivobook;fan;performance;gpu;battery;turbo;silent;keyboard;
 StartupWMClass=asus-helper
+Actions=window;
+
+[Desktop Action window]
+Name=Open as a regular window
+Exec=asus-helper-gui --window

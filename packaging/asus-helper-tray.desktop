@@ -1,8 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copy this file to ~/.config/autostart/ to get the tray icon at login.
 [Desktop Entry]
 Type=Application
 Version=1.0
 Name=asus-helper tray icon
-Comment=Quick performance and GPU mode switching from the system tray
+Comment=Performance and GPU modes from the system tray; a click opens the panel
 Exec=asus-helper-gui --tray
 Icon=asus-helper
 Terminal=false
