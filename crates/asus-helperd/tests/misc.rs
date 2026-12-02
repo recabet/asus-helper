@@ -447,14 +447,15 @@ fn status_describes_limits_fans_and_sensors() {
     let status = r.status.unwrap();
 
     let names: Vec<&str> = status.limits.iter().map(|l| l.name.as_str()).collect();
+    // CPU limits first, then the GPU's.
     assert_eq!(
         names,
         vec![
-            "nv_dynamic_boost",
-            "nv_temp_target",
-            "nv_tgp",
             "ppt_pl1_spl",
-            "ppt_pl2_sppt"
+            "ppt_pl2_sppt",
+            "nv_tgp",
+            "nv_dynamic_boost",
+            "nv_temp_target"
         ]
     );
     let pl2 = status

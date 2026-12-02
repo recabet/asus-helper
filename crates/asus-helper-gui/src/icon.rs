@@ -3,14 +3,15 @@
 
 use asus_helper_core::profile::Profile;
 
-/// Accent colour of a mode, by its base profile.
+/// Accent colour of a mode, by its base profile: Silent is blue, Balanced
+/// neutral, Turbo red; custom modes share a violet.
 pub fn accent(profile: Option<Profile>, custom: bool) -> [u8; 3] {
     match (profile, custom) {
         (_, true) => [0xa7, 0x7b, 0xff],
-        (Some(Profile::Quiet), _) => [0x3f, 0xc6, 0xb0],
-        (Some(Profile::Balanced), _) => [0x4c, 0x8d, 0xff],
-        (Some(Profile::Performance), _) => [0xff, 0x6a, 0x3d],
-        (None, _) => [0x9a, 0xa0, 0xaa],
+        (Some(Profile::Quiet), _) => [0x4c, 0x9a, 0xff],
+        (Some(Profile::Balanced), _) => [0xc6, 0xcc, 0xd6],
+        (Some(Profile::Performance), _) => [0xff, 0x55, 0x5a],
+        (None, _) => [0x8a, 0x90, 0x9a],
     }
 }
 

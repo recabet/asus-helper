@@ -1,6 +1,6 @@
 //! Tray icon (StatusNotifierItem): quick mode and GPU switching, and a way
-//! to open the window. Runs as its own small process (`asus-helper-gui --tray`)
-//! and starts the window as a child when asked.
+//! to show and hide the panel. Runs as its own small process
+//! (`asus-helper-gui --tray`); the panel is another process that it starts.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -22,7 +22,8 @@ struct HelperTray {
     link: Link,
     socket: PathBuf,
     snap: Snapshot,
-    window: Option<Child>,
+    /// Panel processes started from here that have not been reaped yet.
+    children: Vec<Child>,
 }
 
 impl HelperTray {
@@ -30,42 +31,37 @@ impl HelperTray {
         self.snap.status.as_deref().filter(|_| self.snap.connected)
     }
 
-    /// Forget a window the user has closed.
-    fn reap_window(&mut self) {
-        if let Some(child) = &mut self.window {
-            if !matches!(child.try_wait(), Ok(None)) {
-                self.window = None;
-            }
-        }
+    /// Collect panel processes that have exited.
+    fn reap(&mut self) {
+        self.children
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
     }
 
-    fn open_window(&mut self) {
-        self.reap_window();
-        if self.window.is_some() {
-            return;
-        }
+    /// Start `asus-helper-gui`, which either becomes the panel or passes
+    /// the request on to the one that is open and exits.
+    fn launch(&mut self, extra: &[&str]) {
+        self.reap();
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("asus-helper-gui"));
         match Command::new(exe)
             .arg("--socket")
             .arg(&self.socket)
+            .args(extra)
             .stdin(Stdio::null())
             .spawn()
         {
-            Ok(child) => self.window = Some(child),
-            Err(e) => notify("asus-helper", &format!("Could not open the window: {e}")),
+            Ok(child) => self.children.push(child),
+            Err(e) => notify("asus-helper", &format!("Could not open the panel: {e}")),
         }
     }
 
-    /// A click on the icon opens the window, a second one closes it again.
-    fn toggle_window(&mut self) {
-        self.reap_window();
-        match self.window.take() {
-            Some(mut child) => {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            None => self.open_window(),
-        }
+    /// A click on the icon opens the panel, a second one closes it again.
+    fn toggle_panel(&mut self) {
+        self.launch(&[]);
+    }
+
+    /// Open the panel, or bring the open one to the front.
+    fn show_panel(&mut self) {
+        self.launch(&["--show"]);
     }
 }
 
@@ -126,14 +122,14 @@ impl ksni::Tray for HelperTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        self.toggle_window();
+        self.toggle_panel();
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let mut items: Vec<MenuItem<Self>> = vec![
             StandardItem {
                 label: "Open asus-helper".into(),
-                activate: Box::new(|tray: &mut Self| tray.open_window()),
+                activate: Box::new(|tray: &mut Self| tray.show_panel()),
                 ..Default::default()
             }
             .into(),
@@ -227,13 +223,8 @@ impl ksni::Tray for HelperTray {
         items.push(
             StandardItem {
                 label: "Quit tray icon".into(),
-                activate: Box::new(|tray: &mut Self| {
-                    if let Some(mut child) = tray.window.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                    std::process::exit(0);
-                }),
+                // An open panel is a process of its own and stays.
+                activate: Box::new(|_tray: &mut Self| std::process::exit(0)),
                 ..Default::default()
             }
             .into(),
@@ -271,7 +262,7 @@ pub fn run(socket: PathBuf) -> anyhow::Result<()> {
         snap: link.snapshot(),
         link: link.clone(),
         socket,
-        window: None,
+        children: Vec::new(),
     };
     // The session's tray host may come up after us at login; wait for it
     // instead of giving up.
@@ -282,7 +273,7 @@ pub fn run(socket: PathBuf) -> anyhow::Result<()> {
 
     let mut last_notice: Option<Instant> = None;
     loop {
-        // Wake up now and then to notice a closed window.
+        // Wake up now and then to collect panels that were closed.
         let _ = rx.recv_timeout(Duration::from_secs(5));
         while rx.try_recv().is_ok() {}
 
@@ -297,7 +288,7 @@ pub fn run(socket: PathBuf) -> anyhow::Result<()> {
         }
         let alive = handle.update(|tray: &mut HelperTray| {
             tray.snap = snap;
-            tray.reap_window();
+            tray.reap();
         });
         if alive.is_none() {
             anyhow::bail!("the tray service stopped");

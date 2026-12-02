@@ -195,6 +195,7 @@ dependencies = [
  "asus-helper-core",
  "eframe",
  "ksni",
+ "tempfile",
 ]
 
 [[package]]

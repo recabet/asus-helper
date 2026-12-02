@@ -93,13 +93,13 @@ fn tuf_uses_the_legacy_attributes() {
     assert_eq!(
         limit_names(&status),
         [
-            "nv_dynamic_boost",
-            "nv_temp_target",
-            "ppt_apu_sppt",
             "ppt_pl1_spl",
             "ppt_pl2_sppt",
             "ppt_pl3_fppt",
+            "ppt_apu_sppt",
             "ppt_platform_sppt",
+            "nv_dynamic_boost",
+            "nv_temp_target",
         ]
     );
     assert_eq!(
@@ -301,13 +301,13 @@ fn the_amd_limits_have_friendly_names_and_ranges() {
     assert_eq!(
         limit_names(&status),
         [
-            "nv_dynamic_boost",
-            "nv_temp_target",
-            "ppt_apu_sppt",
             "ppt_pl1_spl",
             "ppt_pl2_sppt",
             "ppt_pl3_fppt",
+            "ppt_apu_sppt",
             "ppt_platform_sppt",
+            "nv_dynamic_boost",
+            "nv_temp_target",
         ]
     );
     assert_eq!(label(&status, "ppt_pl1_spl"), "CPU sustained (PL1 / SPL)");

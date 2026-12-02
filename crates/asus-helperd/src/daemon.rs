@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use asus_helper_core::attrs::{
-    is_ppt, AttrKind, FwAttrs, Written, DGPU_DISABLE, GPU_MUX_MODE, USER_TOGGLES,
+    is_ppt, limit_rank, AttrKind, FwAttrs, Written, DGPU_DISABLE, GPU_MUX_MODE, USER_TOGGLES,
 };
 use asus_helper_core::aura::Transport;
 use asus_helper_core::config::{validate_mode_name, Config, ModeConfig, DEFAULT_MODE, MAX_MODES};
@@ -1939,7 +1939,7 @@ impl Daemon {
         let fs = &self.fs;
         let attrs = &self.hw.attrs;
 
-        let limits = attrs
+        let mut limits: Vec<LimitInfo> = attrs
             .iter()
             .filter(|a| a.is_power_limit())
             .filter_map(|a| {
@@ -1967,6 +1967,8 @@ impl Daemon {
                 })
             })
             .collect();
+        // CPU limits first, the way people think about them.
+        limits.sort_by_key(|limit| limit_rank(&limit.name));
 
         let profile = self.current_profile();
         let fans = Fan::ALL

@@ -129,6 +129,29 @@ pub fn is_ppt(name: &str) -> bool {
     name.starts_with("ppt_")
 }
 
+/// Where a power limit goes in a list: the CPU limits from sustained to
+/// peak, then the platform ones, then the GPU's.
+pub fn limit_rank(name: &str) -> u8 {
+    const ORDER: [&str; 8] = [
+        "ppt_pl1_spl",
+        "ppt_pl2_sppt",
+        "ppt_pl3_fppt",
+        "ppt_apu_sppt",
+        "ppt_platform_sppt",
+        "nv_tgp",
+        "nv_dynamic_boost",
+        "nv_temp_target",
+    ];
+    match ORDER.iter().position(|n| *n == name) {
+        Some(index) if index < 5 => index as u8,
+        // Limits this list does not know: CPU ones after the known CPU
+        // ones, the rest at the end.
+        None if is_ppt(name) => 5,
+        Some(index) => index as u8 + 1,
+        None => u8::MAX,
+    }
+}
+
 /// Result of a validated attribute write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Written {
@@ -468,6 +491,38 @@ fn parse_possible_values(raw: &str) -> Option<Vec<i64>> {
 mod tests {
     use super::*;
     use crate::fake::FakeMachine;
+
+    #[test]
+    fn limits_are_listed_cpu_first() {
+        let mut names = vec![
+            "nv_temp_target",
+            "nv_dynamic_boost",
+            "nv_tgp",
+            "ppt_new_thing",
+            "ppt_platform_sppt",
+            "ppt_apu_sppt",
+            "ppt_pl3_fppt",
+            "ppt_pl2_sppt",
+            "ppt_pl1_spl",
+            "zz_unknown",
+        ];
+        names.sort_by_key(|n| limit_rank(n));
+        assert_eq!(
+            names,
+            [
+                "ppt_pl1_spl",
+                "ppt_pl2_sppt",
+                "ppt_pl3_fppt",
+                "ppt_apu_sppt",
+                "ppt_platform_sppt",
+                "ppt_new_thing",
+                "nv_tgp",
+                "nv_dynamic_boost",
+                "nv_temp_target",
+                "zz_unknown",
+            ]
+        );
+    }
 
     fn machine() -> (tempfile::TempDir, FakeMachine) {
         let dir = tempfile::tempdir().unwrap();
