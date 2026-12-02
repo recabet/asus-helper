@@ -15,6 +15,7 @@ use asus_helper_core::gpu::GpuMode;
 use asus_helper_core::ipc::{self, Client, ClientError, Request, Response, ServerMsg, Status};
 use asus_helper_core::keyboard::{Color, KbdRgb, LightZone, PowerStates, RgbMode, RgbSpeed};
 use asus_helper_core::profile::Profile;
+use asus_helper_core::{report, SysFs};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// Exit status when the daemon refused or failed a request.
@@ -71,6 +72,13 @@ enum Command {
     Overdrive { state: OnOff },
     /// POST boot sound
     BootSound { state: OnOff },
+    /// Print a hardware support report as Markdown, ready for an issue
+    ///
+    /// Reads what the kernel exposes on this machine (model, firmware
+    /// attributes and their ranges, fans, battery, keyboard, GPUs, ASUS HID
+    /// devices). Nothing is written, the daemon is not needed, and no serial
+    /// numbers, UUIDs or MAC addresses are included.
+    Report,
     /// Print status changes (and optionally sensor readings) as JSON lines
     Watch {
         /// Include periodic sensor readings
@@ -436,6 +444,16 @@ fn execute(cli: Cli) -> Result<(), Failure> {
             } else {
                 print!("{}", render::status(&status));
             }
+        }
+
+        Command::Report => {
+            let mut text = report::hardware_report(&SysFs::from_env());
+            text.push_str("\n### Daemon\n\n");
+            text.push_str(&match s.status() {
+                Ok(status) => format!("- asus-helperd: running, version {}\n", status.version),
+                Err(_) => "- asus-helperd: not reachable\n".to_string(),
+            });
+            print!("{text}");
         }
 
         Command::Mode(cmd) => match cmd {

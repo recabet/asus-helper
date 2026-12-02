@@ -136,6 +136,16 @@ impl FakeModel {
         }
     }
 
+    fn cpu(self) -> &'static str {
+        match self {
+            FakeModel::ZephyrusG16 => "Intel(R) Core(TM) Ultra 9 285H",
+            FakeModel::StrixScar => "Intel(R) Core(TM) i9-13980HX",
+            FakeModel::ZephyrusG14 => "AMD Ryzen 9 7940HS w/ Radeon 780M Graphics",
+            FakeModel::TufA15 => "AMD Ryzen 7 7735HS with Radeon Graphics",
+            FakeModel::Zenbook14 => "Intel(R) Core(TM) Ultra 7 155H",
+        }
+    }
+
     /// Whether the kernel refuses CPU limits without an active fan curve.
     fn requires_fan_curve(self) -> bool {
         self == FakeModel::ZephyrusG16
@@ -833,7 +843,7 @@ impl FakeMachine {
         self.set(&format!("{DMI_DIR}/board_name"), &format!("{board}\n"));
         let family = product
             .split(' ')
-            .take_while(|w| *w != board)
+            .take_while(|w| !w.starts_with(board))
             .collect::<Vec<_>>();
         self.set(
             &format!("{DMI_DIR}/product_family"),
@@ -842,6 +852,13 @@ impl FakeMachine {
         self.set(
             &format!("{DMI_DIR}/bios_version"),
             &format!("{board}.308\n"),
+        );
+        self.set(
+            "/proc/cpuinfo",
+            &format!(
+                "processor\t: 0\nmodel name\t: {}\nflags\t\t: fpu vme\n",
+                model.cpu()
+            ),
         );
     }
 
@@ -1027,7 +1044,7 @@ impl FakeMachine {
         self.remove(&format!("{PCI_DEVICES}/0000:00:02.0"));
         let _ = self.pci_device(
             "0000:65:00.0",
-            "0x1002",
+            ("0x1002", "0x15bf"),
             "0x030000",
             &["card1", "renderD128"],
         );
@@ -1039,9 +1056,17 @@ impl FakeMachine {
         dir
     }
 
-    fn pci_device(&self, addr: &str, vendor: &str, class: &str, drm: &[&str]) -> io::Result<()> {
+    fn pci_device(
+        &self,
+        addr: &str,
+        id: (&str, &str),
+        class: &str,
+        drm: &[&str],
+    ) -> io::Result<()> {
         let dir = format!("{PCI_DEVICES}/{addr}");
+        let (vendor, device) = id;
         self.set(&format!("{dir}/vendor"), vendor);
+        self.set(&format!("{dir}/device"), device);
         self.set(&format!("{dir}/class"), class);
         self.set(&format!("{dir}/remove"), "");
         self.set(&format!("{dir}/power/runtime_status"), "suspended");
@@ -1252,12 +1277,17 @@ impl FakeMachine {
         self.set(PCI_RESCAN, "");
         self.pci_device(
             "0000:00:02.0",
-            "0x8086",
+            ("0x8086", "0x7d51"),
             "0x030000",
             &["card1", "renderD128"],
         )?;
-        self.pci_device(DGPU_ADDR, "0x10de", "0x030000", &["card0", "renderD129"])?;
-        self.pci_device(DGPU_AUDIO_ADDR, "0x10de", "0x040300", &[])?;
+        self.pci_device(
+            DGPU_ADDR,
+            ("0x10de", "0x2f58"),
+            "0x030000",
+            &["card0", "renderD129"],
+        )?;
+        self.pci_device(DGPU_AUDIO_ADDR, ("0x10de", "0x22e9"), "0x040300", &[])?;
 
         // An idle process table
         self.add_process(1, "systemd", &["/dev/null"]);

@@ -20,6 +20,7 @@ pub mod keyboard;
 pub mod power;
 pub mod profile;
 pub mod ratelimit;
+pub mod report;
 pub mod sysfs;
 
 pub use error::{Error, Result};

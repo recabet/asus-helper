@@ -680,3 +680,40 @@ fn an_unreachable_daemon_is_reported_clearly() {
     assert!(err.contains("asus-helperd"), "{err}");
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn report_describes_the_machine_without_the_daemon() {
+    let bench = Bench::model(FakeModel::StrixScar);
+    let root = bench.dir.path();
+    let run = |socket: &std::path::Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_asus-helper"))
+            .env("ASUS_HELPER_SOCKET", socket)
+            .env("ASUS_HELPER_SYSFS_ROOT", root)
+            .arg("report")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let text = run(&bench.socket);
+    assert!(
+        text.starts_with("## asus-helper hardware report\n"),
+        "{text}"
+    );
+    assert!(text.contains("| Board | G834JY |"), "{text}");
+    assert!(
+        text.contains("- Custom fan curves: cpu, gpu, mid"),
+        "{text}"
+    );
+    assert!(text.contains("- asus-helperd: running, version "), "{text}");
+    assert!(!text.contains("S3CRET"), "{text}");
+
+    // Without a daemon the report is the same, minus the last line.
+    let offline = run(&root.join("nobody-listens.sock"));
+    assert!(
+        offline.contains("- asus-helperd: not reachable"),
+        "{offline}"
+    );
+    assert_eq!(offline.lines().count(), text.lines().count(), "{offline}");
+}
