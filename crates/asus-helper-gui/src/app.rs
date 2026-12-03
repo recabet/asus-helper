@@ -1042,11 +1042,22 @@ impl App {
                         INFO_NOTICE_TIME.saturating_sub(notice.at.elapsed())
                             + Duration::from_millis(50),
                     );
-                } else if ui.small_button("Dismiss").clicked() {
-                    self.link.dismiss_notice();
+                } else {
+                    if ui.small_button("Dismiss").clicked() {
+                        self.link.dismiss_notice();
+                    }
+                    if ui
+                        .small_button("Copy")
+                        .on_hover_text("Copy this message to the clipboard")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(notice.text.clone());
+                    }
                 }
                 ui.add(
-                    egui::Label::new(RichText::new(&notice.text).color(color).size(12.0)).wrap(),
+                    egui::Label::new(RichText::new(&notice.text).color(color).size(12.0))
+                        .wrap()
+                        .selectable(true),
                 );
             }
             None => {
@@ -1072,7 +1083,10 @@ impl App {
             match &snap.error {
                 // The first line says what happened; the rest is advice
                 // that is repeated below.
-                Some(error) => ui.label(weak(error.lines().next().unwrap_or_default())),
+                Some(error) => ui.add(
+                    egui::Label::new(weak(error.lines().next().unwrap_or_default()))
+                        .selectable(true),
+                ),
                 None => ui.label(weak(format!("Socket: {}", self.socket.display()))),
             };
             ui.add_space(12.0);

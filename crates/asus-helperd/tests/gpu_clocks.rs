@@ -219,3 +219,34 @@ fn without_a_backend_the_feature_reports_unsupported() {
     });
     assert!(!r.ok);
 }
+
+#[test]
+fn a_failing_gpu_is_retried_slowly_and_its_error_goes_with_eco() {
+    let (mut rig, fake) = rig(true);
+    set(&mut rig, None, Some(100), None, None);
+    fake.set_failure(Some("Not Found"));
+    rig.daemon.on_resume();
+    fake.clear_calls();
+    // Not retried on every tick after a failure.
+    for _ in 0..5 {
+        rig.daemon.tick();
+    }
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    assert!(rig
+        .daemon
+        .status(false)
+        .gpu
+        .clocks
+        .unwrap()
+        .message
+        .is_some());
+    // Once the dGPU is off the old error is dropped.
+    rig.ok(Request::SetGpuMode {
+        mode: GpuMode::Eco,
+        force: true,
+    });
+    rig.daemon.tick();
+    let status = rig.daemon.status(false).gpu.clocks.unwrap();
+    assert!(!status.dgpu_present);
+    assert_eq!(status.message, None);
+}

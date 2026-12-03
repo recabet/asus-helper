@@ -237,6 +237,8 @@ struct ClockState {
     reading: Option<ClockReading>,
     message: Option<String>,
     last_check: Option<Instant>,
+    /// When the last attempt failed; retries wait `CLOCK_CHECK_INTERVAL`.
+    failed_at: Option<Instant>,
 }
 
 impl Daemon {
@@ -1569,6 +1571,7 @@ impl Daemon {
             Ok(r) => r,
             Err(e) => {
                 self.clocks.message = Some(format!("could not read the GPU clocks: {e}"));
+                self.clocks.failed_at = Some(Instant::now());
                 report.errors.push(format!("GPU clocks: {e}"));
                 return;
             }
@@ -1584,6 +1587,7 @@ impl Daemon {
                 }
                 self.clocks.applied = Some(clocks);
                 self.clocks.message = None;
+                self.clocks.failed_at = None;
                 self.clocks.last_check = Some(Instant::now());
                 // Refresh the reading so the status shows what is in force.
                 if let Ok(r) = backend.read(&dgpu.addr) {
@@ -1593,6 +1597,7 @@ impl Daemon {
             }
             Err(e) => {
                 self.clocks.applied = None;
+                self.clocks.failed_at = Some(Instant::now());
                 self.clocks.message = Some(format!("could not apply the GPU clocks: {e}"));
                 report.errors.push(format!("GPU clocks: {e}"));
             }
@@ -1603,19 +1608,33 @@ impl Daemon {
     /// dGPU is awake, and re-apply them when the driver lost them (the GPU
     /// was reinitialised). Nothing is read while the dGPU sleeps.
     fn check_gpu_clocks(&mut self) {
-        if self.clock_backend.is_none() {
+        // Not while the dGPU is being added or removed: NVML would see a
+        // GPU that is half gone.
+        if self.clock_backend.is_none() || self.gpu.pending.is_some() {
             return;
         }
         let wanted = self.config.active().gpu_clocks.normalized();
         let Some(dgpu) = self.awake_dgpu() else {
             // Asleep or off: the driver may lose the settings meanwhile.
-            if self.clocks.applied.is_some() && self.dgpu().is_none() {
+            if self.dgpu().is_none() {
                 self.clocks.applied = None;
+                // An error about a GPU that is now off is no longer news.
+                if self.clocks.message.take().is_some() {
+                    self.changed = true;
+                }
+                self.clocks.failed_at = None;
             }
             return;
         };
+        let retry_due = self
+            .clocks
+            .failed_at
+            .is_none_or(|t| t.elapsed() >= CLOCK_CHECK_INTERVAL);
         let mut report = Report::default();
         if self.clocks.applied != Some(wanted) {
+            if !retry_due {
+                return;
+            }
             self.apply_gpu_clocks(false, &mut report);
         } else if self
             .clocks
