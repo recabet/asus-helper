@@ -460,6 +460,84 @@ pub fn query_telemetry(fs: &SysFs, dgpu: &Dgpu) -> Option<GpuTelemetry> {
     parse_nvidia_smi(&out)
 }
 
+// --- NVIDIA driver blacklist while the dGPU is off --------------------------
+
+/// modprobe configuration asus-helper writes while the dGPU is powered off.
+///
+/// The firmware keeps `dgpu_disable` across reboots, yet the powered-off
+/// device still shows up on the PCI bus at boot. The NVIDIA driver then
+/// fails to probe it, and distributions that wait for the GPU driver before
+/// starting the desktop (CachyOS's drm-awaiter) stop the boot. Blacklisting
+/// the driver while the dGPU is off avoids both; supergfxctl does the same.
+pub const NVIDIA_BLACKLIST: &str = "/etc/modprobe.d/asus-helper-gpu.conf";
+
+const NVIDIA_BLACKLIST_TEXT: &str = "\
+# Written by asus-helper while the dGPU is powered off (Eco). The firmware keeps
+# the dGPU off across reboots; without this the NVIDIA driver fails to probe the
+# missing GPU at boot. Removed automatically when the dGPU is switched back on.
+blacklist nvidia
+blacklist nvidia_drm
+blacklist nvidia_modeset
+blacklist nvidia_uvm
+";
+
+/// Whether this machine has an NVIDIA display device on the PCI bus, or
+/// has the NVIDIA driver loaded.
+pub fn has_nvidia_gpu(fs: &SysFs) -> bool {
+    if fs.exists("/sys/module/nvidia") {
+        return true;
+    }
+    fs.list_dir(PCI_DEVICES)
+        .unwrap_or_default()
+        .iter()
+        .any(|dev| {
+            let base = format!("{PCI_DEVICES}/{dev}");
+            fs.read_opt(&format!("{base}/vendor"))
+                .as_deref()
+                .map(str::trim)
+                == Some("0x10de")
+                && fs
+                    .read_opt(&format!("{base}/class"))
+                    .is_some_and(|c| c.trim().starts_with("0x03"))
+        })
+}
+
+pub fn nvidia_blacklisted(fs: &SysFs) -> bool {
+    fs.exists(NVIDIA_BLACKLIST)
+}
+
+/// Write the blacklist (creating `/etc/modprobe.d` if needed).
+pub fn blacklist_nvidia(fs: &SysFs) -> std::io::Result<()> {
+    let path = fs.resolve(NVIDIA_BLACKLIST);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, NVIDIA_BLACKLIST_TEXT)
+}
+
+/// Remove the blacklist; succeeds when it is already gone.
+pub fn unblacklist_nvidia(fs: &SysFs) -> std::io::Result<()> {
+    match std::fs::remove_file(fs.resolve(NVIDIA_BLACKLIST)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Load the NVIDIA driver after the blacklist was lifted (real machine only).
+pub fn load_nvidia(fs: &SysFs) {
+    if !fs.is_real() {
+        return;
+    }
+    match std::process::Command::new("modprobe")
+        .arg("nvidia_drm")
+        .status()
+    {
+        Ok(s) if s.success() => tracing::info!("NVIDIA driver loaded"),
+        Ok(s) => tracing::warn!("modprobe nvidia_drm exited with {s}"),
+        Err(e) => tracing::warn!("could not run modprobe: {e}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

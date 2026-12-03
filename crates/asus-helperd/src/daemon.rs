@@ -370,6 +370,7 @@ impl Daemon {
         // The previous instance may have left overrides behind; start from
         // firmware defaults for the profile.
         report.merge(self.apply_mode(true));
+        self.sync_nvidia_blacklist();
         if let Some(mode) = self.config.gpu_mode {
             self.apply_gpu_logged(mode, "startup");
         }
@@ -1472,6 +1473,29 @@ impl Daemon {
         hw
     }
 
+    /// Make the NVIDIA blacklist match the firmware's `dgpu_disable`, which
+    /// something else (G-Helper on Windows, the BIOS) may have changed.
+    fn sync_nvidia_blacklist(&self) {
+        let hw = GpuHw::read(&self.fs, &self.hw.attrs);
+        let blacklisted = gpu::nvidia_blacklisted(&self.fs);
+        match hw.dgpu_disabled {
+            Some(true) if !blacklisted && gpu::has_nvidia_gpu(&self.fs) => {
+                match gpu::blacklist_nvidia(&self.fs) {
+                    Ok(()) => info!("dGPU is off: NVIDIA driver blacklisted for the next boot"),
+                    Err(e) => warn!("could not write {}: {e}", gpu::NVIDIA_BLACKLIST),
+                }
+            }
+            Some(false) if blacklisted => match gpu::unblacklist_nvidia(&self.fs) {
+                Ok(()) => {
+                    info!("dGPU is on: NVIDIA driver blacklist removed");
+                    gpu::load_nvidia(&self.fs);
+                }
+                Err(e) => warn!("could not remove {}: {e}", gpu::NVIDIA_BLACKLIST),
+            },
+            _ => {}
+        }
+    }
+
     fn load_boot_mux(&self) -> Option<i64> {
         let mux = self.hw.attrs.read_opt(&self.fs, GPU_MUX_MODE)?;
         let path = self.opts.state_dir.join("boot_mux");
@@ -2238,6 +2262,8 @@ fn execute_gpu_steps(
     mux_record: &std::path::Path,
 ) -> Result<()> {
     let mut detached = false;
+    let mut unblocked = false;
+    let nvidia = gpu::has_nvidia_gpu(fs);
     for step in steps {
         match step {
             GpuStep::RemovePci(addr) => {
@@ -2245,6 +2271,14 @@ fn execute_gpu_steps(
                 detached = true;
             }
             GpuStep::SetDgpuDisable(disable) => {
+                if !*disable && gpu::nvidia_blacklisted(fs) {
+                    // Lift the blacklist first, so the driver can bind once
+                    // the device is back on the bus.
+                    match gpu::unblacklist_nvidia(fs) {
+                        Ok(()) => unblocked = true,
+                        Err(e) => warn!("could not remove {}: {e}", gpu::NVIDIA_BLACKLIST),
+                    }
+                }
                 if let Err(e) = attrs.write(fs, DGPU_DISABLE, i64::from(*disable), false) {
                     if *disable && detached {
                         // The firmware refused; bring the device back.
@@ -2258,13 +2292,25 @@ fn execute_gpu_steps(
                         _ => e,
                     });
                 }
+                if *disable && nvidia {
+                    // The firmware keeps the dGPU off across reboots: keep the
+                    // NVIDIA driver from probing the missing device at boot.
+                    if let Err(e) = gpu::blacklist_nvidia(fs) {
+                        warn!("could not write {}: {e}", gpu::NVIDIA_BLACKLIST);
+                    }
+                }
                 if !*disable {
                     // Give the firmware time to power the device before the
                     // bus is rescanned.
                     std::thread::sleep(settle);
                 }
             }
-            GpuStep::RescanPci => gpu::pci_rescan(fs)?,
+            GpuStep::RescanPci => {
+                gpu::pci_rescan(fs)?;
+                if unblocked {
+                    gpu::load_nvidia(fs);
+                }
+            }
             GpuStep::SetMux(value) => {
                 // Always write: the kernel may report the position in effect,
                 // not the queued one, so "already set" cannot be trusted.

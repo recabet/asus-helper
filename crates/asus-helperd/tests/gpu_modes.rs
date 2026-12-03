@@ -388,3 +388,51 @@ fn a_blocked_detach_does_not_hang_the_daemon() {
     }
     assert_eq!(rig.machine.get(&attr("dgpu_disable")), "1");
 }
+
+// --- NVIDIA driver blacklist -------------------------------------------------
+//
+// GU605CR: the firmware keeps the dGPU off across reboots. Without a
+// blacklist the NVIDIA driver fails to probe the missing GPU at boot and
+// CachyOS's drm-awaiter stops the boot before the desktop.
+
+fn blacklisted(rig: &Rig) -> bool {
+    rig.fs.exists(asus_helper_core::gpu::NVIDIA_BLACKLIST)
+}
+
+#[test]
+fn eco_blacklists_the_nvidia_driver_and_standard_lifts_it() {
+    let mut rig = Rig::started();
+    assert!(!blacklisted(&rig));
+    rig.ok(gpu(GpuMode::Eco));
+    assert!(blacklisted(&rig));
+    let text =
+        std::fs::read_to_string(rig.fs.resolve(asus_helper_core::gpu::NVIDIA_BLACKLIST)).unwrap();
+    for module in ["nvidia", "nvidia_drm", "nvidia_modeset", "nvidia_uvm"] {
+        assert!(
+            text.lines().any(|l| l == format!("blacklist {module}")),
+            "{text}"
+        );
+    }
+    rig.ok(gpu(GpuMode::Standard));
+    assert!(!blacklisted(&rig));
+}
+
+#[test]
+fn startup_blacklists_when_the_dgpu_was_left_off() {
+    let mut rig = Rig::new();
+    rig.machine.set(&attr("dgpu_disable"), "1");
+    let report = rig.daemon.startup();
+    assert!(report.is_ok(), "{report:?}");
+    assert!(blacklisted(&rig));
+}
+
+#[test]
+fn startup_lifts_the_blacklist_when_something_else_turned_the_dgpu_on() {
+    // E.g. G-Helper on Windows switched to Standard.
+    let mut rig = Rig::new();
+    asus_helper_core::gpu::blacklist_nvidia(&rig.fs).unwrap();
+    rig.machine.set(&attr("dgpu_disable"), "0");
+    let report = rig.daemon.startup();
+    assert!(report.is_ok(), "{report:?}");
+    assert!(!blacklisted(&rig));
+}

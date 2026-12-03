@@ -189,6 +189,11 @@ under "From source". The firmware keeps whatever was applied last until the
 next reboot; `asus-helper limits reset` and `asus-helper fan reset` before
 uninstalling put limits and fans back to the firmware's defaults.
 
+In Eco mode asus-helper also writes `/etc/modprobe.d/asus-helper-gpu.conf`,
+which blacklists the NVIDIA driver while the firmware keeps the dGPU powered
+off (it stays off across reboots, and the driver would otherwise fail at
+boot). The uninstaller switches the dGPU back on before removing that file.
+
 ## Using it
 
 ### The panel

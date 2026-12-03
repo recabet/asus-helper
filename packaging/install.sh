@@ -51,6 +51,20 @@ say() { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 
 uninstall() {
+    # The NVIDIA blacklist written in Eco keeps the boot working while the
+    # firmware holds the dGPU off. Turn the dGPU back on before removing it.
+    local blacklist=/etc/modprobe.d/asus-helper-gpu.conf
+    local dgpu_disable=/sys/class/firmware-attributes/asus-armoury/attributes/dgpu_disable/current_value
+    if [[ -e $blacklist ]]; then
+        say "Switching the dGPU back on (Standard) before uninstalling"
+        "$PREFIX/bin/asus-helper" gpu set standard 2>/dev/null || true
+        if [[ $DRY_RUN == yes || ! -e $dgpu_disable || $(cat "$dgpu_disable") == 0 ]]; then
+            as_root rm -f "$blacklist"
+        else
+            note "The dGPU is still off, so $blacklist was kept: without it the"
+            note "NVIDIA driver fails at boot. Remove it after switching the dGPU on."
+        fi
+    fi
     say "Stopping and removing the asus-helper daemon"
     as_root systemctl disable --now asus-helperd.service 2>/dev/null || true
     as_root rm -f "$UNIT_DIR/asus-helperd.service"
