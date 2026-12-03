@@ -192,6 +192,26 @@ impl FanCurve {
     /// curves may repeat a temperature, so this is laxer than
     /// [`FanCurve::validate`]; it mirrors the kernel's own check and rejects
     /// obviously empty data.
+    /// The firmware fills the points it does not use with a temperature of
+    /// 255 °C. As a curve to show or edit, those points are spread evenly
+    /// between the last real point and [`MAX_TEMP_C`], keeping their duty,
+    /// so that the curve passes [`FanCurve::validate`]. The fan behaves the
+    /// same: above the last real point the duty no longer changes.
+    pub fn editable(&self) -> FanCurve {
+        let mut pts = self.0;
+        let Some(first) = pts.iter().position(|p| p.temp > MAX_TEMP_C) else {
+            return *self;
+        };
+        let start = if first == 0 { 30 } else { pts[first - 1].temp };
+        let count = (CURVE_POINTS - first) as u16;
+        let span = u16::from(MAX_TEMP_C.saturating_sub(start));
+        for (k, p) in pts[first..].iter_mut().enumerate() {
+            let step = (k as u16 + 1) * span / count;
+            p.temp = start + step as u8;
+        }
+        FanCurve(pts)
+    }
+
     pub fn validate_firmware(&self) -> Result<()> {
         let pts = &self.0;
         let monotonic = pts
@@ -537,6 +557,29 @@ mod tests {
         for p in 0..=100u32 {
             assert_eq!(u32::from(pwm_to_percent((255 * p / 100) as u8)), p);
         }
+    }
+
+    #[test]
+    fn firmware_placeholders_become_an_editable_curve() {
+        let fw = FanCurve::from_pairs(&[
+            (58, 3),
+            (62, 16),
+            (66, 26),
+            (70, 44),
+            (75, 62),
+            (80, 90),
+            (255, 90),
+            (255, 90),
+        ])
+        .unwrap();
+        assert!(fw.validate().is_err());
+        let ed = fw.editable();
+        assert_eq!(
+            ed.to_string(),
+            "58:3,62:16,66:26,70:44,75:62,80:90,95:90,110:90"
+        );
+        assert!(ed.validate().is_ok());
+        assert_eq!(ed.editable(), ed);
     }
 
     #[test]

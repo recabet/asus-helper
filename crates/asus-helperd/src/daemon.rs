@@ -1346,7 +1346,7 @@ impl Daemon {
             .ok_or_else(|| Error::Other("the current profile is unknown".into()))?;
         let mut report = Report::default();
         if let Some(curve) = self.default_curves.get(&(profile, fan)) {
-            return Ok((*curve, report));
+            return Ok((curve.editable(), report));
         }
         let fans = self.curve_fans();
         for f in &fans {
@@ -1369,7 +1369,7 @@ impl Daemon {
             .get(&(profile, fan))
             .copied()
             .ok_or_else(|| Error::Other("the firmware default curve could not be read".into()))?;
-        Ok((curve, report))
+        Ok((curve.editable(), report))
     }
 
     fn save_mode(&mut self, name: &str, base: Profile, copy_from: &Option<String>) -> Outcome {
@@ -2396,7 +2396,7 @@ impl Daemon {
                 FanStatus {
                     default_curve: profile
                         .and_then(|p| self.default_curves.get(&(p, fan)))
-                        .copied(),
+                        .map(FanCurve::editable),
                     fan,
                     rpm: self.hw.fans.rpm(fs, fan),
                     curve_supported,
