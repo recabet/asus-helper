@@ -43,4 +43,4 @@ Kestrel; `packaging/install.sh` replaces such an installation.
   model families, used by the test suite.
 - Install script, systemd unit, desktop entries and an Arch `PKGBUILD`.
 
-[0.1.0]: https://github.com/OWNER/asus-helper/releases/tag/v0.1.0
+[0.1.0]: https://github.com/recabet/asus-helper/releases/tag/v0.1.0

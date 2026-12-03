@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-# Maintainer: Your Name <you at example dot org>
+# Maintainer: recabet <140206301+recabet at users dot noreply dot github dot com>
 #
 # Builds asus-helper from a tagged release tarball. Before the first upload:
 # put the real project URL in `url`, your name above, and run `updpkgsums`.
@@ -9,7 +9,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Performance modes, fan curves, GPU mode, battery limit and keyboard lighting for ASUS laptops (daemon, CLI and panel)"
 arch=('x86_64')
-url="https://github.com/OWNER/asus-helper"
+url="https://github.com/recabet/asus-helper"
 license=('GPL-3.0-or-later')
 depends=(
     'gcc-libs'

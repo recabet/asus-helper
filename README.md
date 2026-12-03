@@ -113,7 +113,7 @@ per-key lighting is not available.
 ### With the install script
 
 ```sh
-git clone https://github.com/OWNER/asus-helper.git
+git clone https://github.com/recabet/asus-helper.git
 cd asus-helper
 ./packaging/install.sh
 ```
