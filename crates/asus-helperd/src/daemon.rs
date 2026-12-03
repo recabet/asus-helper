@@ -24,9 +24,12 @@ use asus_helper_core::gpu::{
     self, describe_holders, find_gpu_holders, plan_transition, Dgpu, GpuHw, GpuMode, GpuPlan,
     GpuStep, Holder, MUX_DGPU,
 };
+use asus_helper_core::gpu_clocks::{
+    ClockBackend, ClockField, ClockRanges, ClockReading, GpuClocks,
+};
 use asus_helper_core::ipc::{
-    BatteryStatus, DgpuStatus, FanStatus, GpuStatus, KeyboardStatus, LimitInfo, ModeStatus,
-    Request, Response, Sensors, Status, ToggleInfo,
+    BatteryStatus, DgpuStatus, FanStatus, GpuClockStatus, GpuStatus, KeyboardStatus, LimitInfo,
+    ModeStatus, Request, Response, Sensors, Status, ToggleInfo,
 };
 use asus_helper_core::keyboard::{KbdRgb, Keyboard, LightingZones, RgbWrite};
 use asus_helper_core::power::{validate_charge_limit, PowerSupplies};
@@ -67,6 +70,9 @@ pub struct Options {
     pub settle: Option<Duration>,
     /// How long a GPU switch may block before it is reported as pending.
     pub gpu_timeout: Duration,
+    /// NVIDIA clock access. `None`: load NVML on a real machine with an
+    /// NVIDIA GPU (tests inject a fake).
+    pub clock_backend: Option<Arc<dyn ClockBackend>>,
 }
 
 impl Options {
@@ -77,6 +83,7 @@ impl Options {
             state_dir: state_dir.into(),
             settle: None,
             gpu_timeout: Duration::from_secs(10),
+            clock_backend: None,
         }
     }
 }
@@ -198,6 +205,9 @@ pub struct Daemon {
     notices: Vec<String>,
     limiter: RateLimiter,
     telemetry: Arc<TelemetryCache>,
+    /// NVIDIA dGPU clock tuning; `None` without an NVIDIA GPU or NVML.
+    clock_backend: Option<Arc<dyn ClockBackend>>,
+    clocks: ClockState,
     changed: bool,
     /// Settings other programs (or hotkeys) change behind our back, as last
     /// seen; a difference is announced to subscribers.
@@ -213,6 +223,21 @@ struct ExternalState {
 }
 
 type Outcome = Result<(Option<String>, Report)>;
+
+/// How often the clock settings are checked while the dGPU is awake: the
+/// driver drops them when the GPU is reinitialised.
+const CLOCK_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Default)]
+struct ClockState {
+    /// Settings written for the active mode and believed to be in force;
+    /// `None` while unknown (never written, or the dGPU was off or asleep).
+    applied: Option<GpuClocks>,
+    /// Last reading of the driver, for the ranges and the status.
+    reading: Option<ClockReading>,
+    message: Option<String>,
+    last_check: Option<Instant>,
+}
 
 impl Daemon {
     pub fn new(opts: Options) -> Self {
@@ -308,11 +333,25 @@ impl Daemon {
             notices,
             limiter: RateLimiter::new(),
             telemetry: Arc::new(TelemetryCache::default()),
+            clock_backend: None,
+            clocks: ClockState::default(),
             changed: false,
             external: None,
         };
         daemon.gpu.boot_mux = daemon.load_boot_mux();
         daemon.written_limits = daemon.load_written_limits();
+        daemon.clock_backend = daemon.opts.clock_backend.clone().or_else(|| {
+            if !daemon.fs.is_real() || !gpu::has_nvidia_gpu(&daemon.fs) {
+                return None;
+            }
+            match asus_helper_core::nvml::Nvml::load() {
+                Ok(nvml) => Some(Arc::new(nvml) as Arc<dyn ClockBackend>),
+                Err(e) => {
+                    info!("GPU clock tuning unavailable: {e}");
+                    None
+                }
+            }
+        });
         daemon
     }
 
@@ -399,6 +438,8 @@ impl Daemon {
         self.aura_ready = false;
         self.apply_keyboard(&mut report);
         self.applied.clear_overrides();
+        // The driver may have dropped the clock settings while asleep.
+        self.clocks.applied = None;
         report.merge(self.apply_mode(true));
         if self.config.gpu_mode == Some(GpuMode::Optimized) {
             self.apply_gpu_logged(GpuMode::Optimized, "resume");
@@ -419,6 +460,7 @@ impl Daemon {
         self.check_external_profile();
         self.check_overrides_intact();
         self.poll_gpu_switch();
+        self.check_gpu_clocks();
         self.check_external_settings();
     }
 
@@ -651,11 +693,13 @@ impl Daemon {
         }
 
         if !wrote_profile && self.applied == desired {
+            self.apply_gpu_clocks(false, &mut report);
             return report;
         }
 
         self.apply_curves(&desired, &mut report);
         self.apply_limits(&desired, &mut report);
+        self.apply_gpu_clocks(false, &mut report);
         report
     }
 
@@ -1496,6 +1540,181 @@ impl Daemon {
         }
     }
 
+    // ---- GPU clocks ---------------------------------------------------
+
+    /// The dGPU when it is awake: only then may NVML talk to it, since a
+    /// query wakes a suspended GPU.
+    fn awake_dgpu(&self) -> Option<Dgpu> {
+        self.dgpu().filter(|d| d.is_active(&self.fs))
+    }
+
+    /// Write the active mode's clock settings if the dGPU is awake and they
+    /// are not known to be in force (`force`: write anyway).
+    fn apply_gpu_clocks(&mut self, force: bool, report: &mut Report) {
+        let Some(backend) = self.clock_backend.clone() else {
+            return;
+        };
+        let wanted = self.config.active().gpu_clocks.normalized();
+        let Some(dgpu) = self.awake_dgpu() else {
+            // Applied as soon as the dGPU is seen awake (see `tick`).
+            if force {
+                self.clocks.applied = None;
+            }
+            return;
+        };
+        if !force && self.clocks.applied == Some(wanted) {
+            return;
+        }
+        let reading = match backend.read(&dgpu.addr) {
+            Ok(r) => r,
+            Err(e) => {
+                self.clocks.message = Some(format!("could not read the GPU clocks: {e}"));
+                report.errors.push(format!("GPU clocks: {e}"));
+                return;
+            }
+        };
+        self.clocks.reading = Some(reading);
+        let (clocks, notes) = ClockRanges::from_reading(&reading).clamp(&wanted);
+        report.warnings.extend(notes);
+        let target = clocks.target(reading.min_core_clock);
+        match backend.apply(&dgpu.addr, &target) {
+            Ok(()) => {
+                if self.clocks.applied != Some(clocks) {
+                    info!(clocks = %clocks, "GPU clocks applied");
+                }
+                self.clocks.applied = Some(clocks);
+                self.clocks.message = None;
+                self.clocks.last_check = Some(Instant::now());
+                // Refresh the reading so the status shows what is in force.
+                if let Ok(r) = backend.read(&dgpu.addr) {
+                    self.clocks.reading = Some(r);
+                }
+                self.changed = true;
+            }
+            Err(e) => {
+                self.clocks.applied = None;
+                self.clocks.message = Some(format!("could not apply the GPU clocks: {e}"));
+                report.errors.push(format!("GPU clocks: {e}"));
+            }
+        }
+    }
+
+    /// From the ticker: apply settings that are not in force yet once the
+    /// dGPU is awake, and re-apply them when the driver lost them (the GPU
+    /// was reinitialised). Nothing is read while the dGPU sleeps.
+    fn check_gpu_clocks(&mut self) {
+        if self.clock_backend.is_none() {
+            return;
+        }
+        let wanted = self.config.active().gpu_clocks.normalized();
+        let Some(dgpu) = self.awake_dgpu() else {
+            // Asleep or off: the driver may lose the settings meanwhile.
+            if self.clocks.applied.is_some() && self.dgpu().is_none() {
+                self.clocks.applied = None;
+            }
+            return;
+        };
+        let mut report = Report::default();
+        if self.clocks.applied != Some(wanted) {
+            self.apply_gpu_clocks(false, &mut report);
+        } else if self
+            .clocks
+            .last_check
+            .is_none_or(|t| t.elapsed() >= CLOCK_CHECK_INTERVAL)
+        {
+            self.clocks.last_check = Some(Instant::now());
+            let backend = self.clock_backend.clone().expect("checked above");
+            if let Ok(reading) = backend.read(&dgpu.addr) {
+                let target = wanted.target(reading.min_core_clock);
+                let lost = reading.core_offset != target.core_offset
+                    || reading.mem_offset != target.mem_offset;
+                self.clocks.reading = Some(reading);
+                if lost {
+                    info!("GPU clock settings were reset by the driver; applying them again");
+                    self.apply_gpu_clocks(true, &mut report);
+                }
+            }
+        }
+        if !report.is_ok() {
+            report.log("GPU clocks");
+        }
+    }
+
+    fn clock_status(&self) -> Option<GpuClockStatus> {
+        self.clock_backend.as_ref()?;
+        let dgpu = self.dgpu();
+        let awake = dgpu.as_ref().is_some_and(|d| d.is_active(&self.fs));
+        let reading = self.clocks.reading.filter(|_| awake);
+        Some(GpuClockStatus {
+            dgpu_present: dgpu.is_some(),
+            dgpu_awake: awake,
+            ranges: self.clocks.reading.map(|r| ClockRanges::from_reading(&r)),
+            current: reading.map(|r| {
+                GpuClocks {
+                    core_offset: Some(r.core_offset),
+                    mem_offset: Some(r.mem_offset),
+                    max_clock: None,
+                }
+                .normalized()
+            }),
+            applied: self.clocks.applied.filter(|_| awake),
+            message: self.clocks.message.clone(),
+        })
+    }
+
+    fn set_gpu_clocks(&mut self, mode: &Option<String>, clocks: &GpuClocks) -> Outcome {
+        if self.clock_backend.is_none() {
+            return Err(Error::Unsupported(
+                "GPU clock tuning (needs an NVIDIA GPU and its driver)".into(),
+            ));
+        }
+        let target = self.target_mode(mode)?;
+        let current = self
+            .config
+            .mode(&target)
+            .map(|m| m.gpu_clocks)
+            .unwrap_or_default();
+        let merged = current.merged(*clocks);
+        ClockRanges::for_reading(self.clocks.reading.as_ref()).validate(&merged)?;
+        if let Some(m) = self.config.mode_mut(&target) {
+            m.gpu_clocks = merged;
+        }
+        let mut report = Report::default();
+        self.save_config(&mut report);
+        if self.config.active().name == target {
+            self.apply_gpu_clocks(false, &mut report);
+            if self.awake_dgpu().is_none() {
+                report.warnings.push(
+                    "the dGPU is off or asleep; the clocks are applied when it wakes up".into(),
+                );
+            }
+        }
+        Ok((Some(format!("GPU clocks for {target}: {merged}")), report))
+    }
+
+    fn reset_gpu_clocks(&mut self, mode: &Option<String>, fields: &[ClockField]) -> Outcome {
+        let target = self.target_mode(mode)?;
+        let fields: &[ClockField] = if fields.is_empty() {
+            &ClockField::ALL
+        } else {
+            fields
+        };
+        if let Some(m) = self.config.mode_mut(&target) {
+            m.gpu_clocks = m.gpu_clocks.without(fields).normalized();
+        }
+        let mut report = Report::default();
+        self.save_config(&mut report);
+        if self.config.active().name == target {
+            self.apply_gpu_clocks(false, &mut report);
+        }
+        let now = self
+            .config
+            .mode(&target)
+            .map(|m| m.gpu_clocks)
+            .unwrap_or_default();
+        Ok((Some(format!("GPU clocks for {target}: {now}")), report))
+    }
+
     fn load_boot_mux(&self) -> Option<i64> {
         let mux = self.hw.attrs.read_opt(&self.fs, GPU_MUX_MODE)?;
         let path = self.opts.state_dir.join("boot_mux");
@@ -1600,6 +1819,9 @@ impl Daemon {
             info!(?plan, "switching GPU mode to {target}");
             let result = self.run_gpu_plan(&plan, target);
             self.forget_dgpu();
+            // A powered-off or reinitialised GPU lost its clock settings;
+            // the ticker applies them again once it is awake.
+            self.clocks.applied = None;
             result?;
         }
         // The pending reboot itself is part of the status (`pending_reboot`),
@@ -1940,6 +2162,8 @@ impl Daemon {
             Request::SetGpuMode { mode, force } => self.set_gpu_mode(*mode, *force),
             Request::SetLimits { mode, limits } => self.set_limits(mode, limits),
             Request::ResetLimits { mode, names } => self.reset_limits(mode, names),
+            Request::SetGpuClocks { mode, clocks } => self.set_gpu_clocks(mode, clocks),
+            Request::ResetGpuClocks { mode, fields } => self.reset_gpu_clocks(mode, fields),
             Request::SetFanCurve {
                 mode,
                 fan,
@@ -2092,6 +2316,7 @@ impl Daemon {
             dgpu,
             message: self.gpu.message.clone(),
             holders: self.gpu.holders.clone(),
+            clocks: self.clock_status(),
         }
     }
 

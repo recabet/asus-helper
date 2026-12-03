@@ -18,6 +18,7 @@ use crate::aura::Transport;
 use crate::error::{Error, Result};
 use crate::fan::{Fan, FanCurve};
 use crate::gpu::GpuMode;
+use crate::gpu_clocks::{ClockRanges, GpuClocks};
 use crate::keyboard::{KbdRgb, LightingZones, PowerStates};
 use crate::power::validate_charge_limit;
 use crate::profile::Profile;
@@ -58,6 +59,10 @@ pub struct ModeConfig {
     /// Set when a curve was stored with `--force` past the safety guard.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_unsafe_curves: bool,
+    /// NVIDIA dGPU clock offsets and core clock cap. Unset values leave the
+    /// driver default.
+    #[serde(default, skip_serializing_if = "GpuClocks::is_default")]
+    pub gpu_clocks: GpuClocks,
 }
 
 impl ModeConfig {
@@ -70,6 +75,7 @@ impl ModeConfig {
             gpu_curve: None,
             mid_curve: None,
             allow_unsafe_curves: false,
+            gpu_clocks: GpuClocks::default(),
         }
     }
 
@@ -359,6 +365,21 @@ impl Config {
             }
         }
 
+        // GPU clocks must stay within the safety ranges; the GPU's own
+        // limits are checked when they are applied.
+        for mode in &mut self.modes {
+            let clocks = mode.gpu_clocks.normalized();
+            if let Err(e) = ClockRanges::safe().validate(&clocks) {
+                notes.push(format!(
+                    "mode {}: dropped GPU clock settings: {e}",
+                    mode.name
+                ));
+                mode.gpu_clocks = GpuClocks::default();
+            } else {
+                mode.gpu_clocks = clocks;
+            }
+        }
+
         match self.mode(&self.active_mode).map(|m| m.name.clone()) {
             Some(name) => self.active_mode = name,
             None => {
@@ -479,6 +500,11 @@ mod tests {
         let turbo = c.mode_mut("turbo").unwrap();
         turbo.limits.insert("ppt_pl1_spl".into(), 80);
         turbo.limits.insert("nv_tgp".into(), 105);
+        turbo.gpu_clocks = GpuClocks {
+            core_offset: Some(150),
+            mem_offset: Some(1000),
+            max_clock: None,
+        };
         turbo.cpu_curve = Some(
             "30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100"
                 .parse()
@@ -486,6 +512,7 @@ mod tests {
         );
         let mut custom = ModeConfig::new("Night coding", Profile::Quiet);
         custom.limits.insert("ppt_pl2_sppt".into(), 45);
+        custom.gpu_clocks.max_clock = Some(1800);
         custom.gpu_curve = Some(
             "30:0,40:0,50:5,60:10,70:20,80:40,90:60,100:80"
                 .parse()
@@ -523,6 +550,43 @@ mod tests {
             ),
             "\n{text}"
         );
+    }
+
+    #[test]
+    fn gpu_clocks_are_stored_per_mode_and_checked() {
+        let text = sample().to_toml().unwrap();
+        assert!(
+            text.contains("[mode.gpu_clocks]\ncore_offset = 150\nmem_offset = 1000\n"),
+            "\n{text}"
+        );
+        // Modes without settings write nothing.
+        assert_eq!(text.matches("[mode.gpu_clocks]").count(), 2, "\n{text}");
+
+        let hand = r#"
+            [[mode]]
+            name = "Turbo"
+            base = "performance"
+            gpu_clocks = { core_offset = 0, mem_offset = 500, max_clock = 2400 }
+
+            [[mode]]
+            name = "Silent"
+            base = "quiet"
+            gpu_clocks = { core_offset = 900 }
+        "#;
+        let (config, notes) = Config::from_toml(hand).unwrap();
+        // A zero offset is the default and is not kept.
+        assert_eq!(
+            config.mode("Turbo").unwrap().gpu_clocks,
+            GpuClocks {
+                core_offset: None,
+                mem_offset: Some(500),
+                max_clock: Some(2400)
+            }
+        );
+        // Past the safety range: dropped with a note.
+        assert!(config.mode("Silent").unwrap().gpu_clocks.is_default());
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("GPU clock"), "{notes:?}");
     }
 
     #[test]

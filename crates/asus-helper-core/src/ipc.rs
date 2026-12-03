@@ -22,6 +22,7 @@ use crate::devices::Accessory;
 use crate::error::{Error, ErrorKind};
 use crate::fan::{Fan, FanCurve};
 use crate::gpu::{GpuMode, Holder};
+use crate::gpu_clocks::{ClockField, ClockRanges, GpuClocks};
 use crate::keyboard::{KbdRgb, LightingZones, PowerStates, RgbBackend};
 use crate::profile::Profile;
 
@@ -109,6 +110,21 @@ pub enum Request {
         mode: Option<String>,
         #[serde(default)]
         fan: Option<Fan>,
+    },
+    /// Set NVIDIA dGPU clock settings for a mode. Only the values given
+    /// change; a zero offset removes that offset.
+    SetGpuClocks {
+        #[serde(default)]
+        mode: Option<String>,
+        clocks: GpuClocks,
+    },
+    /// Return GPU clock settings of a mode to the driver defaults (all of
+    /// them when `fields` is empty).
+    ResetGpuClocks {
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        fields: Vec<ClockField>,
     },
     /// Read the firmware's default curve for the active profile.
     DefaultFanCurve {
@@ -303,6 +319,28 @@ pub struct DgpuStatus {
     pub runtime_status: Option<String>,
 }
 
+/// NVIDIA dGPU clock tuning. Nothing here is read from the GPU while it is
+/// asleep or off: that would wake it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuClockStatus {
+    /// The dGPU is on the PCI bus (not powered off by Eco).
+    pub dgpu_present: bool,
+    /// The dGPU is awake; settings are only written then.
+    pub dgpu_awake: bool,
+    /// Allowed values. `None` until the dGPU has been seen awake since the
+    /// daemon started (asus-helper's safety ranges apply until then).
+    pub ranges: Option<ClockRanges>,
+    /// Offsets the driver reports, read while the dGPU is awake; `None`
+    /// while it is asleep or off. (A clock cap cannot be read back.)
+    pub current: Option<GpuClocks>,
+    /// Settings asus-helper has written for the active mode and believes
+    /// to be in force; `None` while that is unknown (dGPU asleep since a
+    /// change, or off).
+    pub applied: Option<GpuClocks>,
+    /// Last problem applying the settings.
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GpuStatus {
     pub can_eco: bool,
@@ -320,6 +358,9 @@ pub struct GpuStatus {
     /// Processes that blocked the last attempt to power the dGPU off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holders: Vec<Holder>,
+    /// Clock tuning; `None` without an NVIDIA dGPU and driver library.
+    #[serde(default)]
+    pub clocks: Option<GpuClockStatus>,
 }
 
 impl GpuStatus {
@@ -586,6 +627,30 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        let env: RequestEnvelope = serde_json::from_str(
+            r#"{"cmd":"set_gpu_clocks","clocks":{"core_offset":100,"max_clock":2000}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            env.request,
+            Request::SetGpuClocks {
+                mode: None,
+                clocks: GpuClocks {
+                    core_offset: Some(100),
+                    mem_offset: None,
+                    max_clock: Some(2000)
+                }
+            }
+        );
+        let env: RequestEnvelope =
+            serde_json::from_str(r#"{"cmd":"reset_gpu_clocks","mode":"Turbo"}"#).unwrap();
+        assert_eq!(
+            env.request,
+            Request::ResetGpuClocks {
+                mode: Some("Turbo".into()),
+                fields: vec![]
+            }
+        );
         assert!(serde_json::from_str::<RequestEnvelope>(r#"{"cmd":"explode"}"#).is_err());
         assert!(serde_json::from_str::<RequestEnvelope>(r#"{"id":1}"#).is_err());
     }
@@ -632,6 +697,18 @@ mod tests {
                 fan: Some(Fan::Cpu),
             },
             Request::DefaultFanCurve { fan: Fan::Cpu },
+            Request::SetGpuClocks {
+                mode: Some("Turbo".into()),
+                clocks: GpuClocks {
+                    core_offset: Some(150),
+                    mem_offset: Some(-200),
+                    max_clock: Some(2400),
+                },
+            },
+            Request::ResetGpuClocks {
+                mode: None,
+                fields: vec![ClockField::MaxClock],
+            },
             Request::SetBatteryLimit { percent: 80 },
             Request::SetFullCharge { enabled: true },
             Request::SetKbdBrightness { level: 2 },
