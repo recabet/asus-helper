@@ -143,7 +143,15 @@ impl Dgpu {
 
     /// Runtime power state: `active`, `suspended`, `suspending`, ...
     pub fn runtime_status(&self, fs: &SysFs) -> Option<String> {
+        // Without a driver (Eco keeps the NVIDIA driver from loading) runtime
+        // PM is not in use and reports "active", although the firmware has
+        // the GPU powered off; the PCI power state says so.
+        let power = fs.read_opt(&format!("{PCI_DEVICES}/{}/power_state", self.addr));
+        if power.as_deref().map(str::trim) == Some("D3cold") {
+            return Some("suspended".into());
+        }
         fs.read_opt(&format!("{PCI_DEVICES}/{}/power/runtime_status", self.addr))
+            .map(|s| s.trim().to_string())
     }
 
     /// Whether the GPU is awake. Only then may it be queried: talking to a

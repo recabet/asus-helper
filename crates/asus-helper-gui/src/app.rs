@@ -2166,7 +2166,57 @@ impl eframe::App for App {
         if self.overlay {
             self.autohide(&ctx);
         }
+        hand_copies_to_wl_copy(&ctx);
     }
+}
+
+/// On Wayland the program that copied text must keep running to hand it
+/// over, and the panel closes as soon as another window is clicked, which
+/// took the copied text with it. Copies (the Copy buttons and Ctrl+C on
+/// selected text) therefore go to `wl-copy`, which keeps serving the
+/// clipboard after the panel is gone. Without Wayland or `wl-copy`, egui's
+/// own clipboard handling is left alone.
+fn hand_copies_to_wl_copy(ctx: &egui::Context) {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return;
+    }
+    let texts: Vec<String> = ctx.output(|o| {
+        o.commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    for text in texts {
+        if wl_copy(&text) {
+            ctx.output_mut(|o| {
+                o.commands
+                    .retain(|c| !matches!(c, egui::OutputCommand::CopyText(t) if *t == text));
+            });
+        }
+    }
+}
+
+fn wl_copy(text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("wl-copy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+    // wl-copy forks a server and its first process exits right away.
+    let ok = child.wait().is_ok_and(|s| s.success());
+    written && ok
 }
 
 /// Window icon in the active accent colour.
