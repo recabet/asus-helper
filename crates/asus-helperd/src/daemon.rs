@@ -51,6 +51,10 @@ const WRITTEN_LIMITS_FILE: &str = "limits_written";
 /// RAPL PL1/PL2 (microwatts) as found before asus-helper first changed them
 /// this boot.
 const RAPL_ORIGINAL_FILE: &str = "rapl_original";
+/// MUX position asus-helper last wrote this boot. Some firmware (GU605CR)
+/// reports the position in effect rather than the one queued for the next
+/// boot, so the queued one has to be remembered.
+const MUX_WRITTEN_FILE: &str = "mux_written";
 
 /// How the daemon is wired to its environment.
 #[derive(Debug, Clone)]
@@ -1452,6 +1456,22 @@ impl Daemon {
         *self.dgpu.borrow_mut() = None;
     }
 
+    /// The GPU switches as the kernel reports them, with the MUX position
+    /// asus-helper queued this boot in place of the kernel's reading.
+    fn gpu_hw(&self) -> GpuHw {
+        let mut hw = GpuHw::read(&self.fs, &self.hw.attrs);
+        if hw.mux.is_some() {
+            if let Some(written) =
+                std::fs::read_to_string(self.opts.state_dir.join(MUX_WRITTEN_FILE))
+                    .ok()
+                    .and_then(|s| s.trim().parse().ok())
+            {
+                hw.mux = Some(written);
+            }
+        }
+        hw
+    }
+
     fn load_boot_mux(&self) -> Option<i64> {
         let mux = self.hw.attrs.read_opt(&self.fs, GPU_MUX_MODE)?;
         let path = self.opts.state_dir.join("boot_mux");
@@ -1522,7 +1542,7 @@ impl Daemon {
         }
         self.poll_gpu_switch();
 
-        let hw = GpuHw::read(&self.fs, &self.hw.attrs);
+        let hw = self.gpu_hw();
         let target = mode.resolve(self.ac_online());
         let dgpu = Dgpu::discover(&self.fs);
         let plan = plan_transition(&hw, self.gpu.boot_mux, target, dgpu.as_ref())?;
@@ -1584,6 +1604,7 @@ impl Daemon {
         let fs = self.fs.clone();
         let attrs = self.hw.attrs.clone();
         let steps = plan.steps.clone();
+        let mux_record = self.opts.state_dir.join(MUX_WRITTEN_FILE);
         let busy = self.gpu.busy.clone();
         let settle = self
             .opts
@@ -1593,7 +1614,7 @@ impl Daemon {
         std::thread::Builder::new()
             .name("gpu-switch".into())
             .spawn(move || {
-                let result = execute_gpu_steps(&fs, &attrs, &steps, settle);
+                let result = execute_gpu_steps(&fs, &attrs, &steps, settle, &mux_record);
                 busy.store(false, Ordering::SeqCst);
                 let _ = tx.send(result);
             })
@@ -1621,7 +1642,7 @@ impl Daemon {
     }
 
     fn set_gpu_mode(&mut self, mode: GpuMode, force: bool) -> Outcome {
-        let hw = GpuHw::read(&self.fs, &self.hw.attrs);
+        let hw = self.gpu_hw();
         if !hw.can_eco() && !hw.can_mux() {
             return Err(Error::Unsupported("GPU mode switching".into()));
         }
@@ -2014,7 +2035,7 @@ impl Daemon {
 
     fn gpu_status(&self) -> GpuStatus {
         let fs = &self.fs;
-        let hw = GpuHw::read(fs, &self.hw.attrs);
+        let hw = self.gpu_hw();
         // The kernel's pending_reboot flag never clears, even when a MUX
         // change is reverted, so prefer comparing against the boot value.
         let pending_reboot = match (self.gpu.boot_mux, hw.mux) {
@@ -2214,6 +2235,7 @@ fn execute_gpu_steps(
     attrs: &FwAttrs,
     steps: &[GpuStep],
     settle: Duration,
+    mux_record: &std::path::Path,
 ) -> Result<()> {
     let mut detached = false;
     for step in steps {
@@ -2244,7 +2266,15 @@ fn execute_gpu_steps(
             }
             GpuStep::RescanPci => gpu::pci_rescan(fs)?,
             GpuStep::SetMux(value) => {
-                attrs.write(fs, GPU_MUX_MODE, *value, false)?;
+                // Always write: the kernel may report the position in effect,
+                // not the queued one, so "already set" cannot be trusted.
+                attrs.write(fs, GPU_MUX_MODE, *value, true)?;
+                if let Some(dir) = mux_record.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Err(e) = std::fs::write(mux_record, value.to_string()) {
+                    warn!("could not record the MUX position: {e}");
+                }
             }
         }
     }

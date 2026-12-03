@@ -177,6 +177,24 @@ fn eco_right_after_an_unfinished_switch_to_ultimate_needs_no_reboot() {
     assert!(!status.gpu.pending_reboot);
 }
 
+/// GU605CR: after a MUX write the firmware keeps reporting the position in
+/// effect, not the queued one. A switch to Ultimate followed by Eco must
+/// still queue Hybrid again, or the machine boots into Ultimate.
+#[test]
+fn eco_cancels_a_queued_ultimate_when_the_firmware_reports_the_boot_position() {
+    let mut rig = Rig::started();
+    rig.ok(gpu(GpuMode::Ultimate));
+    // The firmware reports the position in effect again.
+    rig.machine.set(&attr("gpu_mux_mode"), "1");
+    rig.clear();
+    let r = rig.ok(gpu(GpuMode::Eco));
+    let writes = rig.short_writes();
+    assert_eq!(writes.first(), Some(&w("gpu_mux_mode", "1")), "{writes:?}");
+    let status = r.status.unwrap();
+    assert!(!status.gpu.pending_reboot);
+    assert_eq!(status.gpu.effective, Some(GpuMode::Eco));
+}
+
 #[test]
 fn ultimate_from_eco_powers_the_gpu_up_first() {
     let mut rig = Rig::started();
