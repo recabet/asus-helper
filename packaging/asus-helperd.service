@@ -25,7 +25,8 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 # /etc/asus-helper/config.toml
 ConfigurationDirectory=asus-helper
-ReadWritePaths=/etc/asus-helper
+# /etc/modprobe.d: the NVIDIA blacklist written while the dGPU is off (Eco)
+ReadWritePaths=/etc/asus-helper /etc/modprobe.d
 
 # --- Sandboxing --------------------------------------------------------
 # The daemon needs to write to /sys, read /proc/<pid>/fd of other users'
@@ -49,7 +50,8 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
-ProtectKernelModules=yes
+# ProtectKernelModules= is off: the NVIDIA driver is loaded again when the
+# dGPU is switched back on after Eco.
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectHostname=yes
