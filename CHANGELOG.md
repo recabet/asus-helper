@@ -19,6 +19,9 @@ Kestrel; `packaging/install.sh` replaces such an installation.
 - Power limits for Intel and AMD machines within the ranges the firmware
   reports, written in the order the firmware needs and returned to their
   defaults when a mode no longer sets them.
+- GPU clocks on NVIDIA machines: per-mode core and memory clock offsets
+  and a maximum core clock, applied through NVML (`asus-helper gpu clocks`
+  and the Fans & Power section of the panel).
 - Fan curves for the CPU, GPU and third ("mid") fan, with a guard against
   curves that would let the machine overheat.
 - GPU modes: Eco, Standard, Ultimate and Optimized, with a check for

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use asus_helper_core::fan::{Fan, FanCurve, SAFETY_MIN_PERCENT, SAFETY_TEMP_C};
 use asus_helper_core::gpu::GpuMode;
+use asus_helper_core::gpu_clocks::{ClockRanges, GpuClocks};
 use asus_helper_core::ipc::{KeyboardStatus, Request, Sensors, Status, ToggleInfo};
 use asus_helper_core::keyboard::{
     Color, KbdRgb, LightZone, LightingZones, RgbBackend, RgbMode, RgbSpeed,
@@ -80,6 +81,47 @@ impl<T: Clone + PartialEq> Draft<T> {
 struct LimitsKey {
     mode: String,
     custom: BTreeMap<String, i64>,
+}
+
+/// GPU clock sliders for the active mode.
+#[derive(Default)]
+struct ClocksDraft {
+    /// Mode and stored settings the sliders were last loaded from.
+    base: Option<(String, GpuClocks)>,
+    core: i32,
+    mem: i32,
+    cap_on: bool,
+    cap: u32,
+}
+
+impl ClocksDraft {
+    fn sync(&mut self, status: &Status) {
+        let Some(mode) = status.active_mode() else {
+            return;
+        };
+        let key = (mode.name.clone(), mode.gpu_clocks.normalized());
+        if self.base.as_ref() != Some(&key) {
+            let c = key.1;
+            self.core = c.core_offset.unwrap_or(0);
+            self.mem = c.mem_offset.unwrap_or(0);
+            self.cap_on = c.max_clock.is_some();
+            self.cap = c.max_clock.unwrap_or(self.cap.max(1800));
+            self.base = Some(key);
+        }
+    }
+
+    fn wanted(&self) -> GpuClocks {
+        GpuClocks {
+            core_offset: Some(self.core),
+            mem_offset: Some(self.mem),
+            max_clock: self.cap_on.then_some(self.cap),
+        }
+        .normalized()
+    }
+
+    fn dirty(&self) -> bool {
+        self.base.as_ref().is_some_and(|(_, c)| *c != self.wanted())
+    }
 }
 
 struct LimitEdit {
@@ -439,6 +481,7 @@ pub struct App {
     /// A question is on screen; the overlay must not vanish under it.
     confirming: bool,
     limits: LimitsDraft,
+    clocks: ClocksDraft,
     curves: [CurveDraft; 3],
     fan_tab: Fan,
     battery: Draft<u8>,
@@ -831,6 +874,7 @@ impl App {
             placed: false,
             confirming: false,
             limits: LimitsDraft::default(),
+            clocks: ClocksDraft::default(),
             curves: Default::default(),
             fan_tab: Fan::Cpu,
             battery: Draft::default(),
@@ -844,6 +888,7 @@ impl App {
 
     fn sync(&mut self, status: &Status) {
         self.limits.sync(status);
+        self.clocks.sync(status);
         for fan in Fan::ALL {
             self.curves[slot(fan)].sync(status, fan);
         }
@@ -1425,6 +1470,11 @@ impl App {
         let mut open = self.open.fans;
         let toggled = section(ui, "Fans & Power", &summary.join(" · "), &mut open, |ui| {
             self.power_limits(ui, status);
+            if status.gpu.clocks.is_some() {
+                ui.add_space(2.0);
+                ui.separator();
+                self.gpu_clocks(ui, status);
+            }
             if !fans.is_empty() {
                 if !status.limits.is_empty() {
                     ui.add_space(2.0);
@@ -1513,6 +1563,124 @@ impl App {
                 ui.label(weak("not applied yet").size(11.5));
             }
         });
+    }
+
+    fn gpu_clocks(&mut self, ui: &mut Ui, status: &Status) {
+        let Some(clocks) = &status.gpu.clocks else {
+            return;
+        };
+        let link = &self.link;
+        let draft = &mut self.clocks;
+        let mode_name = status.mode.active.clone();
+        caption(ui, "GPU clocks", &format!("for {mode_name}"));
+        let ranges = clocks.ranges.unwrap_or_else(ClockRanges::safe);
+        let row = |ui: &mut Ui, label: &str, tip: &str, add: &mut dyn FnMut(&mut Ui)| {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(LIMIT_LABEL_WIDTH, 24.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(LIMIT_LABEL_WIDTH);
+                        ui.label(label).on_hover_text(tip);
+                    },
+                );
+                ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
+                add(ui);
+            });
+        };
+        row(
+            ui,
+            "Core offset",
+            "Added to every core clock step. Too much makes games or training crash; raise it in small steps.",
+            &mut |ui| {
+                draft.core = draft.core.clamp(ranges.core_offset.0, ranges.core_offset.1);
+                ui.add(
+                    Slider::new(&mut draft.core, ranges.core_offset.0..=ranges.core_offset.1)
+                        .step_by(5.0)
+                        .suffix(" MHz"),
+                );
+            },
+        );
+        row(
+            ui,
+            "Memory offset",
+            "NVML units: the memory clock nvidia-smi reports rises by half of this. Helps memory-bound work such as LLM inference.",
+            &mut |ui| {
+                draft.mem = draft.mem.clamp(ranges.mem_offset.0, ranges.mem_offset.1);
+                ui.add(
+                    Slider::new(&mut draft.mem, ranges.mem_offset.0..=ranges.mem_offset.1)
+                        .step_by(25.0)
+                        .suffix(" MHz"),
+                );
+            },
+        );
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(LIMIT_LABEL_WIDTH, 24.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_width(LIMIT_LABEL_WIDTH);
+                    ui.checkbox(&mut draft.cap_on, "Max clock").on_hover_text(
+                        "Cap the core clock: quieter, cooler and less power under load",
+                    );
+                },
+            );
+            if draft.cap_on {
+                draft.cap = draft.cap.clamp(ranges.max_clock.0, ranges.max_clock.1);
+                ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
+                ui.add(
+                    Slider::new(&mut draft.cap, ranges.max_clock.0..=ranges.max_clock.1)
+                        .step_by(15.0)
+                        .suffix(" MHz"),
+                );
+            } else {
+                ui.label(weak("no cap").size(11.5));
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(draft.dirty(), Button::new("Apply"))
+                .clicked()
+            {
+                let wanted = draft.wanted();
+                link.send(Request::ResetGpuClocks {
+                    mode: Some(mode_name.clone()),
+                    fields: Vec::new(),
+                });
+                if !wanted.is_default() {
+                    link.send(Request::SetGpuClocks {
+                        mode: Some(mode_name.clone()),
+                        clocks: wanted,
+                    });
+                }
+            }
+            let stored = draft.base.as_ref().is_some_and(|(_, c)| !c.is_default());
+            if ui
+                .add_enabled(stored, Button::new("Reset"))
+                .on_hover_text("Back to the driver's default clocks")
+                .clicked()
+            {
+                link.send(Request::ResetGpuClocks {
+                    mode: Some(mode_name.clone()),
+                    fields: Vec::new(),
+                });
+            }
+            let note = if draft.dirty() {
+                "not applied yet".to_string()
+            } else if !clocks.dgpu_present {
+                "dGPU off (Eco): applied when it is on".to_string()
+            } else if !clocks.dgpu_awake {
+                "applied when the dGPU wakes".to_string()
+            } else {
+                String::new()
+            };
+            if !note.is_empty() {
+                ui.label(weak(note).size(11.5));
+            }
+        });
+        if let Some(message) = &clocks.message {
+            banner(ui, theme::DANGER, message);
+        }
     }
 
     fn fan_curves(&mut self, ui: &mut Ui, status: &Status, sensors: &Sensors, fans: &[Fan]) {

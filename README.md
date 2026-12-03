@@ -23,6 +23,8 @@ client, and a panel that pops up on a key press.
 - **Power limits**: the CPU's sustained and boost limits (PL1/PL2 on Intel,
   SPL/sPPT/fPPT on AMD), GPU power, dynamic boost and temperature target,
   within the ranges the firmware reports.
+- **GPU clocks** (NVIDIA): core and memory clock offsets and a maximum core
+  clock per mode, like G-Helper's overclocking sliders.
 - **Battery**: charge limit and a one-time full charge.
 - **Keyboard and lighting**: backlight brightness, colour and effect, and
   which lights stay on while booting, awake, asleep and shut down.
@@ -55,6 +57,7 @@ basics. What you get depends on what the kernel exposes on your model:
 | Fan curve, third fan | the same device, `pwm3_*` | larger ROG Strix and Zephyrus models |
 | Power limits, Intel and AMD | `asus-armoury` firmware attributes (`ppt_pl1_spl`, `ppt_pl2_sppt`, `ppt_pl3_fppt`, `ppt_apu_sppt`, `ppt_platform_sppt`) with the ranges the firmware reports; before kernel 6.19 the `asus-nb-wmi` files with the kernel's fixed bounds | ROG, TUF |
 | GPU power, dynamic boost, temperature target | `nv_tgp`, `nv_dynamic_boost`, `nv_temp_target` | models with an NVIDIA dGPU |
+| GPU clock offsets and cap | NVML (`libnvidia-ml.so.1`, part of the NVIDIA driver) | models with an NVIDIA dGPU on the proprietary or open driver |
 | GPU modes | `dgpu_disable` (Eco), `gpu_mux_mode` (Ultimate) and an NVIDIA display device on the PCI bus | NVIDIA hybrid models; Ultimate needs a MUX |
 | Battery charge limit | `charge_control_end_threshold` of the system battery | nearly all |
 | Keyboard backlight | LED device `asus::kbd_backlight` | all backlit models |
@@ -203,8 +206,8 @@ boot). The uninstaller switches the dGPU back on before removing that file.
 - a row of mode buttons and a row of GPU mode buttons,
 - one line of live readings: temperatures, GPU power, fan speeds, battery,
 - the charge limit,
-- three sections that unfold: **Fans & Power** (power limit sliders and the
-  fan curve editor for the active mode), **Keyboard & Lighting** (backlight,
+- three sections that unfold: **Fans & Power** (power limit sliders, GPU
+  clocks and the fan curve editor for the active mode), **Keyboard & Lighting** (backlight,
   colour and effect, and the lighting zones) and **Other** (panel overdrive,
   boot sound and whatever else the firmware has). Which ones are open is
   remembered.
@@ -261,6 +264,11 @@ asus-helper limits set --pl1 45 --pl2 60          # CPU sustained / boost, W
 asus-helper limits set --tgp 90 --boost 15 --temp 80 --mode Turbo
 asus-helper limits set --apu 45 --platform 70     # all-AMD machines
 asus-helper limits reset           # drop the mode's limits, write the defaults back
+
+asus-helper gpu clocks get
+asus-helper gpu clocks set --core 100 --mem 500  # offsets in MHz
+asus-helper gpu clocks set --max-clock 1500      # cap the core clock
+asus-helper gpu clocks reset --max-clock         # drop one setting; no flag drops all
 
 asus-helper fan show
 asus-helper fan set --fan cpu --curve "30:0,40:5,50:10,60:20,70:35,80:55,90:70,100:100"
@@ -439,6 +447,30 @@ reports as being in force for the active mode, marked `custom` or `default`.
 Note that the kernel's default is one number per power source, not per
 profile; for the CPU limits it usually equals the maximum, which means "no
 extra cap".
+
+### GPU clocks
+
+On machines with an NVIDIA dGPU each mode can set a core clock offset, a
+memory clock offset and a maximum core clock, through NVML, the driver's
+own management library. The offsets shift the GPU's whole
+voltage/frequency curve, as MSI Afterburner and G-Helper do; the cap locks
+the core clock below a value, which makes the GPU cooler and quieter under
+load at some cost in speed.
+
+- The ranges offered are deliberately narrower than what the driver
+  accepts: core −500 to +300 MHz, memory −1000 to +1500 MHz, cap 600 to
+  4000 MHz. Raise an offset in small steps and test under load; an unstable
+  offset crashes games or CUDA programs, not the machine, and is gone after
+  a reset or a reboot.
+- The memory offset is in NVML's units: the memory clock `nvidia-smi`
+  reports rises by half the offset.
+- The settings are applied when the mode is applied and again after the
+  dGPU powers up (resume, leaving Eco). While the dGPU is asleep they are
+  not applied, so as not to wake it; asus-helper checks every 15 seconds
+  and applies them once it is awake.
+- In Eco the dGPU is off and the settings wait until it is on again.
+- Power limits still apply: an offset raises the clock at a given power,
+  it does not raise the power.
 
 ### Fan curves
 

@@ -14,6 +14,7 @@ use std::process::ExitCode;
 use asus_helper_core::attrs::{BOOT_SOUND, PANEL_OVERDRIVE};
 use asus_helper_core::fan::{Fan, FanCurve};
 use asus_helper_core::gpu::GpuMode;
+use asus_helper_core::gpu_clocks::{ClockField, GpuClocks};
 use asus_helper_core::ipc::{self, Client, ClientError, Request, Response, ServerMsg, Status};
 use asus_helper_core::keyboard::{Color, KbdRgb, LightZone, PowerStates, RgbMode, RgbSpeed};
 use asus_helper_core::profile::Profile;
@@ -146,6 +147,43 @@ enum GpuCmd {
         /// Power the dGPU off even if processes are still using it
         #[arg(long)]
         force: bool,
+    },
+    /// NVIDIA clock offsets and core clock cap (per mode)
+    #[command(subcommand)]
+    Clocks(ClocksCmd),
+}
+
+#[derive(Subcommand)]
+enum ClocksCmd {
+    /// Show the clock settings of a mode and what is in force
+    Get {
+        #[command(flatten)]
+        target: ModeArg,
+    },
+    /// Set clock settings for a mode (only the values given change; 0 removes an offset)
+    Set {
+        /// Core clock offset in MHz (-500..+300)
+        #[arg(long, value_name = "MHZ", allow_hyphen_values = true)]
+        core: Option<i32>,
+        /// Memory clock offset in MHz, NVML units: the reported memory clock rises by half of it (-1000..+1500)
+        #[arg(long, value_name = "MHZ", allow_hyphen_values = true)]
+        mem: Option<i32>,
+        /// Highest core clock in MHz (a cap, for quieter or cooler running)
+        #[arg(long, value_name = "MHZ")]
+        max_clock: Option<u32>,
+        #[command(flatten)]
+        target: ModeArg,
+    },
+    /// Return clock settings to the driver defaults (all of them if none is named)
+    Reset {
+        #[arg(long)]
+        core: bool,
+        #[arg(long)]
+        mem: bool,
+        #[arg(long)]
+        max_clock: bool,
+        #[command(flatten)]
+        target: ModeArg,
     },
 }
 
@@ -495,6 +533,52 @@ fn execute(cli: Cli) -> Result<(), Failure> {
             GpuCmd::Set { mode, force } => {
                 s.run(Request::SetGpuMode { mode, force })?;
             }
+            GpuCmd::Clocks(cmd) => match cmd {
+                ClocksCmd::Get { target } => {
+                    let status = s.status()?;
+                    require_mode(&status, target.mode.as_deref())?;
+                    print!("{}", render::gpu_clocks(&status, target.mode.as_deref()));
+                }
+                ClocksCmd::Set {
+                    core,
+                    mem,
+                    max_clock,
+                    target,
+                } => {
+                    if core.is_none() && mem.is_none() && max_clock.is_none() {
+                        return Err(Failure::Usage(
+                            "give at least one of --core, --mem or --max-clock".into(),
+                        ));
+                    }
+                    s.run(Request::SetGpuClocks {
+                        mode: target.mode,
+                        clocks: GpuClocks {
+                            core_offset: core,
+                            mem_offset: mem,
+                            max_clock,
+                        },
+                    })?;
+                }
+                ClocksCmd::Reset {
+                    core,
+                    mem,
+                    max_clock,
+                    target,
+                } => {
+                    let fields = [
+                        (core, ClockField::CoreOffset),
+                        (mem, ClockField::MemOffset),
+                        (max_clock, ClockField::MaxClock),
+                    ]
+                    .into_iter()
+                    .filter_map(|(on, f)| on.then_some(f))
+                    .collect();
+                    s.run(Request::ResetGpuClocks {
+                        mode: target.mode,
+                        fields,
+                    })?;
+                }
+            },
         },
 
         Command::Limits(cmd) => match cmd {

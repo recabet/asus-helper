@@ -137,6 +137,53 @@ pub fn gpu(gpu: &GpuStatus) -> String {
     out
 }
 
+/// `asus-helper gpu clocks get`.
+pub fn gpu_clocks(status: &Status, mode: Option<&str>) -> String {
+    let Some(clocks) = &status.gpu.clocks else {
+        return "GPU clock tuning is not available (needs an NVIDIA GPU and its driver)\n".into();
+    };
+    let mut out = String::new();
+    let mode = find_mode(status, mode);
+    let name = mode.map_or("?", |m| m.name.as_str());
+    let wanted = mode.map(|m| m.gpu_clocks).unwrap_or_default();
+    row(&mut out, "Mode", name);
+    row(&mut out, "Settings", wanted.to_string());
+    let active = mode.is_some_and(|m| m.name == status.mode.active);
+    let state = if !clocks.dgpu_present {
+        "dGPU off (Eco): applied when it is on".to_string()
+    } else if !clocks.dgpu_awake {
+        "dGPU asleep: applied when it wakes".to_string()
+    } else if active {
+        match clocks.applied {
+            Some(a) if a == wanted.normalized() => "in force".to_string(),
+            Some(a) => format!("in force: {a}"),
+            None => "not applied yet".to_string(),
+        }
+    } else {
+        "not the active mode".to_string()
+    };
+    row(&mut out, "State", state);
+    if let Some(r) = clocks.ranges {
+        row(
+            &mut out,
+            "Ranges",
+            format!(
+                "core {:+}..{:+} MHz, memory {:+}..{:+} MHz, cap {}..{} MHz",
+                r.core_offset.0,
+                r.core_offset.1,
+                r.mem_offset.0,
+                r.mem_offset.1,
+                r.max_clock.0,
+                r.max_clock.1
+            ),
+        );
+    }
+    if let Some(m) = &clocks.message {
+        row(&mut out, "Problem", m);
+    }
+    out
+}
+
 /// Value and remarks for one limit. For the active mode the value is what
 /// the kernel reports as being in force; for another mode it is what that
 /// mode would set.
