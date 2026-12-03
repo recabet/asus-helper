@@ -284,7 +284,7 @@ mod tests {
 
         // "Show" always opens, and an old mark means nothing.
         let dir = tempfile::tempdir().unwrap();
-        let paths = super::tests::paths(dir.path());
+        let paths = tests::paths(dir.path());
         paths.mark_dismissed();
         assert!(matches!(
             claim(&paths, Message::Show).unwrap(),

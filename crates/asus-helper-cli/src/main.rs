@@ -46,7 +46,7 @@ struct Cli {
 enum Command {
     /// Show mode, GPU, sensors, limits and battery
     Status {
-        /// Machine readable output
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },

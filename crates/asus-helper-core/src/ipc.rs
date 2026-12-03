@@ -192,7 +192,7 @@ pub struct Response {
     /// Non-fatal problems (values clamped, verification mismatches, ...).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
-    /// Short human readable summary of what happened.
+    /// Short human-readable summary of what happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// State after the request (present on success for most requests).
@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(json, r#"{"id":7,"cmd":"set_mode","name":"Turbo"}"#);
         assert_eq!(serde_json::from_str::<RequestEnvelope>(&json).unwrap(), env);
 
-        // Hand-written requests: id and optional fields may be omitted.
+        // Handwritten requests: id and optional fields may be omitted.
         let env: RequestEnvelope = serde_json::from_str(r#"{"cmd":"next_mode"}"#).unwrap();
         assert_eq!(env.id, 0);
         assert_eq!(env.request, Request::NextMode);

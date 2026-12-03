@@ -72,15 +72,19 @@ impl ksni::Tray for HelperTray {
         "asus-helper".into()
     }
 
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.toggle_panel();
+    }
+
+    fn category(&self) -> ksni::Category {
+        ksni::Category::Hardware
+    }
+
     fn title(&self) -> String {
         match self.status() {
             Some(status) => format!("asus-helper: {}", status.mode.active),
             None => "asus-helper".into(),
         }
-    }
-
-    fn category(&self) -> ksni::Category {
-        ksni::Category::Hardware
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -121,10 +125,6 @@ impl ksni::Tray for HelperTray {
             description,
             ..Default::default()
         }
-    }
-
-    fn activate(&mut self, _x: i32, _y: i32) {
-        self.toggle_panel();
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {

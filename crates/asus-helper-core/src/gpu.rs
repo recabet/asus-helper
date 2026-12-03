@@ -536,10 +536,7 @@ pub fn load_nvidia(fs: &SysFs) {
     if !fs.is_real() {
         return;
     }
-    match std::process::Command::new("modprobe")
-        .arg("nvidia_drm")
-        .status()
-    {
+    match Command::new("modprobe").arg("nvidia_drm").status() {
         Ok(s) if s.success() => tracing::info!("NVIDIA driver loaded"),
         Ok(s) => tracing::warn!("modprobe nvidia_drm exited with {s}"),
         Err(e) => tracing::warn!("could not run modprobe: {e}"),

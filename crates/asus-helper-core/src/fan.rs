@@ -102,7 +102,7 @@ impl FromStr for Fan {
 /// `100 * pwm / 255` yields the same percentage again.
 pub fn percent_to_pwm(percent: u8) -> u8 {
     let p = u32::from(percent.min(100));
-    ((p * 255).div_ceil(100)) as u8
+    (p * 255).div_ceil(100) as u8
 }
 
 /// Kernel PWM to percent, rounding to nearest. Inverse of the kernel's

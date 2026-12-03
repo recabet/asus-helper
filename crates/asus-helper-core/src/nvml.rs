@@ -70,7 +70,7 @@ unsafe impl Sync for Nvml {}
 /// # Safety
 /// `T` must be the function pointer type matching the symbol's C signature.
 unsafe fn symbol<T: Copy>(lib: *mut c_void, name: &CStr) -> Result<T> {
-    debug_assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<*mut c_void>());
+    debug_assert_eq!(size_of::<T>(), size_of::<*mut c_void>());
     let ptr = libc::dlsym(lib, name.as_ptr());
     if ptr.is_null() {
         return Err(Error::Unsupported(format!(

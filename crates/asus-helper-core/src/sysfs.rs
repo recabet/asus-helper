@@ -251,8 +251,8 @@ mod tests {
     #[test]
     fn write_if_changed_skips_identical_values() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("sys")).unwrap();
-        std::fs::write(dir.path().join("sys/value"), "10\n").unwrap();
+        fs::create_dir_all(dir.path().join("sys")).unwrap();
+        fs::write(dir.path().join("sys/value"), "10\n").unwrap();
         let fs = SysFs::with_root(dir.path()).with_log();
 
         assert!(!fs.write_if_changed("/sys/value", "10").unwrap());
@@ -272,7 +272,7 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("v"), "1").unwrap();
+        fs::write(dir.path().join("v"), "1").unwrap();
         let fs = SysFs::with_root(dir.path()).with_hook(Arc::new(Deny));
         let err = fs.write("/v", "2").unwrap_err();
         assert_eq!(err.errno(), Some(crate::error::EBUSY));

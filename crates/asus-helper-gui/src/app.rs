@@ -17,8 +17,8 @@ use asus_helper_core::keyboard::{
 };
 use asus_helper_core::profile::Profile;
 use eframe::egui::{
-    self, vec2, Align, Align2, Button, Color32, ComboBox, FontId, Frame, Layout, Margin, Response,
-    RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui, Vec2, ViewportCommand,
+    self, vec2, Align, Align2, Button, Color32, ComboBox, FontId, Frame, Label, Layout, Margin,
+    Response, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui, Vec2, ViewportCommand,
 };
 
 use crate::curve::{self, CurveEditor, CurveView};
@@ -617,7 +617,7 @@ fn caption(ui: &mut Ui, title: &str, detail: &str) {
     ui.horizontal(|ui| {
         ui.label(weak(title).size(11.5));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(egui::Label::new(weak(detail).size(11.5)).truncate());
+            ui.add(Label::new(weak(detail).size(11.5)).truncate());
         });
     });
 }
@@ -770,8 +770,8 @@ fn banner(ui: &mut Ui, color: Color32, text: &str) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             // Selectable, so the text can be highlighted and copied with Ctrl+C.
-            ui.add(egui::Label::new(RichText::new(text).color(color)).selectable(true));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            ui.add(Label::new(RichText::new(text).color(color)).selectable(true));
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 if ui
                     .small_button(RichText::new("Copy").size(11.0))
                     .on_hover_text("Copy this message to the clipboard")
@@ -1019,7 +1019,7 @@ impl App {
                 if let Some(model) = status.and_then(|s| s.model.as_deref()) {
                     // What is left of the row, model name cut short if needed.
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(weak(short_model(model)).size(11.5)).truncate());
+                        ui.add(Label::new(weak(short_model(model)).size(11.5)).truncate());
                     });
                 }
             });
@@ -1055,7 +1055,7 @@ impl App {
                     }
                 }
                 ui.add(
-                    egui::Label::new(RichText::new(&notice.text).color(color).size(12.0))
+                    Label::new(RichText::new(&notice.text).color(color).size(12.0))
                         .wrap()
                         .selectable(true),
                 );
@@ -1084,8 +1084,7 @@ impl App {
                 // The first line says what happened; the rest is advice
                 // that is repeated below.
                 Some(error) => ui.add(
-                    egui::Label::new(weak(error.lines().next().unwrap_or_default()))
-                        .selectable(true),
+                    Label::new(weak(error.lines().next().unwrap_or_default())).selectable(true),
                 ),
                 None => ui.label(weak(format!("Socket: {}", self.socket.display()))),
             };
@@ -1541,7 +1540,7 @@ impl App {
                             .suffix(format!(" {}", limit.unit)),
                     );
                 } else {
-                    ui.add(egui::Label::new(weak(limit_in_force(limit)).size(11.5)).truncate());
+                    ui.add(Label::new(weak(limit_in_force(limit)).size(11.5)).truncate());
                 }
             });
         }
@@ -1767,10 +1766,7 @@ impl App {
         let valid = draft.points.validate();
         let safe = draft.points.is_safe();
         if let Err(e) = &valid {
-            ui.add(
-                egui::Label::new(RichText::new(e.to_string()).color(theme::DANGER))
-                    .selectable(true),
-            );
+            ui.add(Label::new(RichText::new(e.to_string()).color(theme::DANGER)).selectable(true));
         } else if !safe {
             // The guard asks for a decision; do not vanish meanwhile.
             self.confirming |= dirty;
@@ -2098,15 +2094,6 @@ fn backlight_label(level: u8, max: u8) -> String {
 }
 
 impl eframe::App for App {
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.overlay {
-            // The panel draws its own rounded background.
-            [0.0; 4]
-        } else {
-            theme::BG.to_normalized_gamma_f32()
-        }
-    }
-
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let snap = self.link.snapshot();
@@ -2167,6 +2154,15 @@ impl eframe::App for App {
             self.autohide(&ctx);
         }
         hand_copies_to_wl_copy(&ctx);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.overlay {
+            // The panel draws its own rounded background.
+            [0.0; 4]
+        } else {
+            theme::BG.to_normalized_gamma_f32()
+        }
     }
 }
 

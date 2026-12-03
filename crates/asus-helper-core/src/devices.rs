@@ -2,7 +2,7 @@
 
 //! ASUS USB/I2C HID devices and the extras some of them stand for.
 //!
-//! Besides the keyboard's lighting controller ([`crate::aura`]) some models
+//! Besides the keyboard's lighting controller ([`aura`]) some models
 //! carry an AniMe Matrix display or a Slash light bar on the lid. Those are
 //! only detected and named here so that the status and the hardware report
 //! can say that they exist: there is no control for them yet.
@@ -251,6 +251,6 @@ mod tests {
         let asus = asus_hid_devices(&fs);
         assert_eq!(asus.len(), 1);
         assert!(asus[0].has_vendor_report(0x5a) && !asus[0].has_vendor_report(0x5d));
-        assert!(crate::aura::AuraDevice::discover(&fs).is_none());
+        assert!(aura::AuraDevice::discover(&fs).is_none());
     }
 }
