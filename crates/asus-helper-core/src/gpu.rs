@@ -531,7 +531,55 @@ pub fn unblacklist_nvidia(fs: &SysFs) -> std::io::Result<()> {
     }
 }
 
-/// Load the NVIDIA driver after the blacklist was lifted (real machine only).
+/// Whether the NVIDIA display driver (`nvidia_drm`) is loaded.
+pub fn nvidia_drm_loaded(fs: &SysFs) -> bool {
+    fs.exists("/sys/module/nvidia_drm")
+}
+
+/// NVIDIA background services that keep `/dev/nvidia*` open without using
+/// the GPU for anything the user would miss, by process name (`comm`, at
+/// most 15 characters) and systemd unit. They are stopped before the dGPU
+/// is powered off rather than counted as programs using it.
+pub const NVIDIA_SERVICES: [(&str, &str); 2] = [
+    ("nvidia-powerd", "nvidia-powerd.service"),
+    ("nvidia-persiste", "nvidia-persistenced.service"),
+];
+
+/// The systemd unit behind a holder that is one of [`NVIDIA_SERVICES`].
+pub fn service_of(holder: &Holder) -> Option<&'static str> {
+    NVIDIA_SERVICES
+        .iter()
+        .find(|(comm, _)| holder.name == *comm)
+        .map(|(_, unit)| *unit)
+}
+
+/// Stop systemd units (real machine only). Returns whether all stopped.
+pub fn stop_units(fs: &SysFs, units: &[&str]) -> bool {
+    if !fs.is_real() || units.is_empty() {
+        return true;
+    }
+    match Command::new("systemctl").arg("stop").args(units).status() {
+        Ok(s) if s.success() => {
+            tracing::info!(
+                "stopped {} so that the dGPU can be powered off",
+                units.join(", ")
+            );
+            true
+        }
+        Ok(s) => {
+            tracing::warn!("systemctl stop {} exited with {s}", units.join(" "));
+            false
+        }
+        Err(e) => {
+            tracing::warn!("could not run systemctl: {e}");
+            false
+        }
+    }
+}
+
+/// Load the NVIDIA display driver (real machine only). Loading by name
+/// works even while the driver is blacklisted: the blacklist only keeps
+/// it from loading automatically.
 pub fn load_nvidia(fs: &SysFs) {
     if !fs.is_real() {
         return;

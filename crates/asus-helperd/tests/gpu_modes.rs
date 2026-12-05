@@ -436,3 +436,63 @@ fn startup_lifts_the_blacklist_when_something_else_turned_the_dgpu_on() {
     assert!(report.is_ok(), "{report:?}");
     assert!(!blacklisted(&rig));
 }
+
+/// Windows (G-Helper) left the MUX in Ultimate while Eco is chosen on Linux:
+/// the display needs the driver now, and the reboot that brings Eco back must
+/// find the driver blacklisted, or the boot stops at CachyOS's DRM check.
+fn reboot_into_ultimate_from_windows(rig: &mut Rig) {
+    rig.machine.set(&attr("gpu_mux_mode"), "0");
+    rig.machine.set(&attr("dgpu_disable"), "0");
+    // The state directory is in /run, which a reboot empties.
+    let _ = std::fs::remove_dir_all(rig.dir.path().join("run/asus-helper"));
+    rig.restart();
+}
+
+#[test]
+fn a_reboot_queued_for_eco_keeps_the_driver_blacklisted() {
+    let mut rig = Rig::started();
+    rig.ok(gpu(GpuMode::Eco));
+    assert!(blacklisted(&rig));
+    reboot_into_ultimate_from_windows(&mut rig);
+    rig.clear();
+    let report = rig.daemon.startup();
+    assert!(report.is_ok(), "{report:?}");
+    let status = rig.daemon.status(false);
+    assert_eq!(status.gpu.effective, Some(GpuMode::Ultimate));
+    assert!(status.gpu.pending_reboot);
+    assert_eq!(status.gpu.after_reboot, Some(GpuMode::Eco));
+    assert!(blacklisted(&rig), "the next boot is in Eco");
+}
+
+#[test]
+fn queueing_eco_from_ultimate_writes_the_blacklist_and_changing_ones_mind_lifts_it() {
+    let mut rig = Rig::started();
+    rig.ok(gpu(GpuMode::Ultimate));
+    reboot_into_ultimate_from_windows(&mut rig);
+    rig.daemon.startup();
+    assert!(!blacklisted(&rig));
+    let r = rig.ok(gpu(GpuMode::Eco));
+    assert!(r.message.unwrap().contains("Reboot required"));
+    assert!(blacklisted(&rig), "written before the reboot");
+    rig.ok(gpu(GpuMode::Ultimate));
+    assert!(!blacklisted(&rig));
+}
+
+#[test]
+fn nvidia_background_services_are_recognised() {
+    use asus_helper_core::gpu::{service_of, Holder};
+    let holder = |name: &str| Holder {
+        pid: 1,
+        name: name.into(),
+        nodes: vec![],
+    };
+    assert_eq!(
+        service_of(&holder("nvidia-powerd")),
+        Some("nvidia-powerd.service")
+    );
+    assert_eq!(
+        service_of(&holder("nvidia-persiste")),
+        Some("nvidia-persistenced.service")
+    );
+    assert_eq!(service_of(&holder("Hyprland")), None);
+}

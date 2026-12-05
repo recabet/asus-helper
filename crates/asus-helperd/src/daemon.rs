@@ -411,10 +411,12 @@ impl Daemon {
         // The previous instance may have left overrides behind; start from
         // firmware defaults for the profile.
         report.merge(self.apply_mode(true));
-        self.sync_nvidia_blacklist();
+        // GPU mode first: lifting the driver block before an Eco switch
+        // would load the NVIDIA driver, whose services then hold the dGPU.
         if let Some(mode) = self.config.gpu_mode {
             self.apply_gpu_logged(mode, "startup");
         }
+        self.sync_nvidia_blacklist();
         report.log("startup");
         self.changed = true;
         report
@@ -1521,24 +1523,50 @@ impl Daemon {
 
     /// Make the NVIDIA blacklist match the firmware's `dgpu_disable`, which
     /// something else (G-Helper on Windows, the BIOS) may have changed.
+    /// Whether the dGPU will be off when the machine next boots: Eco is in
+    /// force and stays, or a switch to Eco waits for the reboot.
+    fn next_boot_dgpu_off(&self) -> bool {
+        let status = self.gpu_status();
+        if status.pending_reboot {
+            return status.after_reboot == Some(GpuMode::Eco);
+        }
+        let hw = self.gpu_hw();
+        hw.dgpu_disabled == Some(true)
+            || self.config.gpu_mode.map(|m| m.resolve(self.ac_online())) == Some(GpuMode::Eco)
+    }
+
+    /// Keep the NVIDIA driver blacklist in line with the next boot, and
+    /// make sure the driver is loaded when this boot needs it.
+    ///
+    /// The blacklist matters at boot: without it CachyOS's DRM check waits
+    /// for an NVIDIA driver that cannot load while the dGPU is off and
+    /// stops the boot after a minute. It is written as soon as the next boot
+    /// is known to be in Eco, including when a switch to Eco is queued for
+    /// the reboot, since the daemon starts too late to write it then.
     fn sync_nvidia_blacklist(&self) {
-        let hw = GpuHw::read(&self.fs, &self.hw.attrs);
+        if !gpu::has_nvidia_gpu(&self.fs) && !gpu::nvidia_blacklisted(&self.fs) {
+            return;
+        }
+        let want = self.next_boot_dgpu_off();
         let blacklisted = gpu::nvidia_blacklisted(&self.fs);
-        match hw.dgpu_disabled {
-            Some(true) if !blacklisted && gpu::has_nvidia_gpu(&self.fs) => {
-                match gpu::blacklist_nvidia(&self.fs) {
-                    Ok(()) => info!("dGPU is off: NVIDIA driver blacklisted for the next boot"),
-                    Err(e) => warn!("could not write {}: {e}", gpu::NVIDIA_BLACKLIST),
-                }
+        if want && !blacklisted {
+            match gpu::blacklist_nvidia(&self.fs) {
+                Ok(()) => info!("next boot is in Eco: NVIDIA driver blacklisted"),
+                Err(e) => warn!("could not write {}: {e}", gpu::NVIDIA_BLACKLIST),
             }
-            Some(false) if blacklisted => match gpu::unblacklist_nvidia(&self.fs) {
-                Ok(()) => {
-                    info!("dGPU is on: NVIDIA driver blacklist removed");
-                    gpu::load_nvidia(&self.fs);
-                }
+        } else if !want && blacklisted {
+            match gpu::unblacklist_nvidia(&self.fs) {
+                Ok(()) => info!("dGPU stays on: NVIDIA driver blacklist removed"),
                 Err(e) => warn!("could not remove {}: {e}", gpu::NVIDIA_BLACKLIST),
-            },
-            _ => {}
+            }
+        }
+        // This boot: the display wired to the dGPU always needs the driver;
+        // a dGPU that is on needs it unless it is about to be switched off.
+        let hw = self.gpu_hw();
+        let wired = hw.effective(self.gpu.boot_mux) == Some(GpuMode::Ultimate);
+        let needed = wired || (hw.dgpu_disabled == Some(false) && !want);
+        if needed && gpu::has_nvidia_gpu(&self.fs) && !gpu::nvidia_drm_loaded(&self.fs) {
+            gpu::load_nvidia(&self.fs);
         }
     }
 
@@ -1820,7 +1848,14 @@ impl Daemon {
                 .as_ref()
                 .map(|d| d.drm_nodes(&self.fs))
                 .unwrap_or_default();
-            let holders = find_gpu_holders(&self.fs, &nodes);
+            let mut holders = find_gpu_holders(&self.fs, &nodes);
+            let units: Vec<&str> = holders.iter().filter_map(gpu::service_of).collect();
+            if !units.is_empty() && units.len() == holders.len() {
+                // Only NVIDIA's own background services hold the dGPU.
+                if gpu::stop_units(&self.fs, &units) {
+                    holders = find_gpu_holders(&self.fs, &nodes);
+                }
+            }
             if !holders.is_empty() {
                 let list = describe_holders(&holders);
                 if !force {
@@ -1846,6 +1881,7 @@ impl Daemon {
         // The pending reboot itself is part of the status (`pending_reboot`),
         // so the message slot stays free for problems.
         self.gpu.message = None;
+        self.sync_nvidia_blacklist();
         Ok(if plan.deferred {
             Some(format!(
                 "Reboot required: the display is wired to the dGPU. {} will be applied after the reboot",
