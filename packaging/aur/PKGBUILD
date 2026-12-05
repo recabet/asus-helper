@@ -25,6 +25,7 @@ optdepends=(
     'libxcursor: the panel on X11'
     'libxi: the panel on X11'
     'libnotify: error notifications from the tray icon (notify-send)'
+    'wl-clipboard: Copy buttons in the panel on Wayland'
     'nvidia-utils: temperature and power of an NVIDIA dGPU (nvidia-smi)'
     'power-profiles-daemon: works alongside; asus-helper follows its profile changes'
 )

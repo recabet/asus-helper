@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Local changes belong in a drop-in (sudo systemctl edit asus-helperd), not here.
+# When changing this file, add its new sha256 to SHIPPED_UNIT_SUMS in install.sh.
 [Unit]
 Description=asus-helper laptop control daemon (performance modes, fans, GPU, battery)
 Documentation=file:///usr/local/share/doc/asus-helper/README.md

@@ -822,6 +822,13 @@ fn watch(session: &mut Session, sensors: bool) -> Result<(), Failure> {
 }
 
 fn main() -> ExitCode {
+    // Rust ignores SIGPIPE, so printing into a closed pipe
+    // (`asus-helper status | head -1`) would panic. Restore the default:
+    // the process ends quietly, as command-line tools do.
+    // SAFETY: called before any other thread exists; SIG_DFL is always valid.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     match execute(cli) {
         Ok(()) => ExitCode::SUCCESS,

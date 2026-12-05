@@ -120,7 +120,7 @@ fn gpu_rows(gpu: &GpuStatus) -> Vec<(&'static str, String)> {
     if let Some(message) = &gpu.message {
         rows.push(("Note", message.clone()));
     }
-    for holder in &gpu.holders {
+    for holder in asus_helper_core::gpu::shown_holders(&gpu.holders) {
         rows.push(("", format!("in use by {holder}")));
     }
     rows

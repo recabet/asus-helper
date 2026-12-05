@@ -122,12 +122,20 @@ cd asus-helper
 ```
 
 This builds the release binaries as your user and then uses `sudo` to
-install them to `/usr/local/bin`, install `asus-helperd.service`, and enable
-and start the daemon. `./packaging/install.sh --dry-run` prints what it
+install them to `/usr/local/bin`, install `asus-helperd.service` to
+`/usr/local/lib/systemd/system`, and enable and start the daemon. An
+unedited unit left in `/etc/systemd/system` by an earlier version is
+removed; an edited one is kept, with a warning. `./packaging/install.sh --dry-run` prints what it
 would do without doing it.
 
 Members of the `wheel` group may control the daemon. To use another group,
-change `--group` in the unit (`sudo systemctl edit --full asus-helperd`).
+add a drop-in with `sudo systemctl edit asus-helperd` (it survives upgrades):
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/asus-helperd --group sudo
+```
 
 ### From a release archive
 
@@ -149,7 +157,7 @@ cd asus-helper-0.1.0-x86_64-linux
 cargo build --release --locked
 sudo install -Dm755 -t /usr/local/bin \
     target/release/asus-helperd target/release/asus-helper target/release/asus-helper-gui
-sudo install -Dm644 packaging/asus-helperd.service /etc/systemd/system/asus-helperd.service
+sudo install -Dm644 packaging/asus-helperd.service /usr/local/lib/systemd/system/asus-helperd.service
 sudo install -Dm644 packaging/asus-helper.desktop /usr/local/share/applications/asus-helper.desktop
 sudo install -Dm644 packaging/asus-helper.svg /usr/local/share/icons/hicolor/scalable/apps/asus-helper.svg
 sudo systemctl daemon-reload

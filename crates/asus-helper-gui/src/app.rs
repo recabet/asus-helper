@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use asus_helper_core::fan::{Fan, FanCurve, SAFETY_MIN_PERCENT, SAFETY_TEMP_C};
 use asus_helper_core::gpu::GpuMode;
-use asus_helper_core::gpu_clocks::{ClockRanges, GpuClocks};
+use asus_helper_core::gpu_clocks::{ClockField, ClockRanges, GpuClocks};
 use asus_helper_core::ipc::{KeyboardStatus, Request, Sensors, Status, ToggleInfo};
 use asus_helper_core::keyboard::{
     Color, KbdRgb, LightZone, LightingZones, RgbBackend, RgbMode, RgbSpeed,
@@ -61,10 +61,15 @@ impl<T: Clone + PartialEq> Draft<T> {
     /// Adopt the daemon's value when it changed. While `hold` is set (the
     /// user is editing or a request is on its way) the local value stays.
     fn sync(&mut self, server: &T, hold: bool) {
+        let editing = self.edited.is_some_and(|at| at.elapsed() < EDIT_HOLD);
         if self.base.as_ref() == Some(server) {
+            // The daemon kept its value (a refused request): once nothing is
+            // pending, show what is really in force again.
+            if !hold && !editing && self.value.as_ref() != Some(server) {
+                self.value = Some(server.clone());
+            }
             return;
         }
-        let editing = self.edited.is_some_and(|at| at.elapsed() < EDIT_HOLD);
         if self.base.is_some() && (hold || editing) {
             return;
         }
@@ -834,6 +839,12 @@ fn paint_settings(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> Self {
+        // At the end of each pass, after egui's own end-of-pass work: Ctrl+C
+        // on selected label text is only issued then, after `ui` returned.
+        cc.egui_ctx.on_end_pass(
+            "wl-copy",
+            std::sync::Arc::new(|ui: &mut egui::Ui| hand_copies_to_wl_copy(ui.ctx())),
+        );
         theme::apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let link = Link::start(
@@ -1215,7 +1226,12 @@ impl App {
         if let Some(message) = &gpu.message {
             banner(ui, theme::DANGER, message);
         }
-        if let (Some(mode), false) = (gpu.mode, gpu.holders.is_empty()) {
+        // Only programs can be closed: while the display server holds the
+        // dGPU, forcing it off would hang the session, so there is nothing
+        // to ask.
+        let closable =
+            !gpu.holders.is_empty() && !gpu.holders.iter().any(|h| h.is_display_server());
+        if let (Some(mode), true) = (gpu.mode, closable) {
             // A question the user has to answer: keep the panel open.
             self.confirming = true;
             ui.horizontal(|ui| {
@@ -1655,15 +1671,25 @@ impl App {
                 .add_enabled(draft.dirty(), Button::new("Apply"))
                 .clicked()
             {
-                let wanted = draft.wanted();
-                link.send(Request::ResetGpuClocks {
+                // One request with every offset spelled out (0 removes one),
+                // so the clocks in force never drop to stock in between.
+                // Only an unticked cap needs a reset of its own.
+                link.send(Request::SetGpuClocks {
                     mode: Some(mode_name.clone()),
-                    fields: Vec::new(),
+                    clocks: GpuClocks {
+                        core_offset: Some(draft.core),
+                        mem_offset: Some(draft.mem),
+                        max_clock: draft.cap_on.then_some(draft.cap),
+                    },
                 });
-                if !wanted.is_default() {
-                    link.send(Request::SetGpuClocks {
+                let had_cap = draft
+                    .base
+                    .as_ref()
+                    .is_some_and(|(_, c)| c.max_clock.is_some());
+                if !draft.cap_on && had_cap {
+                    link.send(Request::ResetGpuClocks {
                         mode: Some(mode_name.clone()),
-                        clocks: wanted,
+                        fields: vec![ClockField::MaxClock],
                     });
                 }
             }
@@ -2153,7 +2179,6 @@ impl eframe::App for App {
         if self.overlay {
             self.autohide(&ctx);
         }
-        hand_copies_to_wl_copy(&ctx);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -17,7 +17,21 @@
 set -euo pipefail
 
 PREFIX=/usr/local
-UNIT_DIR=/etc/systemd/system
+# The unit goes with the package, under the prefix; /etc/systemd/system is left
+# to the administrator (drop-ins from `systemctl edit asus-helperd`), so an
+# upgrade never overwrites local changes.
+UNIT_DIR=$PREFIX/lib/systemd/system
+# Where earlier versions installed the unit (and still look for Kestrel's).
+ETC_UNIT_DIR=/etc/systemd/system
+# sha256 of every unit earlier versions shipped: a copy in /etc that matches
+# one of them was installed by this script and never edited.
+SHIPPED_UNIT_SUMS=(
+    23496bbfe59a5169c54c969b499d22fd03828fd7ff4e0ae4628cea24ffc281f6
+    35de5b1acfadc708f2664412dd41ce6ae4137082dceda4e8db11fbf9f680b7ad
+    3694290d2ffecbc89208779154faadebe9f8a7090b02acfd3e895bac578b38b9
+    5c990c0c91596e7e14cf4c40f0bfb41dc5c3f356ecfa1d717e93a777a53af332
+    ca191f5b5c00ae382d76ab7967e3edcdef098dcbe93d15a4bcbb195dc1de24c0
+)
 BINARIES=(asus-helperd asus-helper asus-helper-gui)
 OLD_BINARIES=(kestreld kestrel kestrel-gui)
 
@@ -57,7 +71,11 @@ uninstall() {
     local dgpu_disable=/sys/class/firmware-attributes/asus-armoury/attributes/dgpu_disable/current_value
     if [[ -e $blacklist ]]; then
         say "Switching the dGPU back on (Standard) before uninstalling"
-        "$PREFIX/bin/asus-helper" gpu set standard 2>/dev/null || true
+        if [[ $DRY_RUN == yes ]]; then
+            say "would run: $PREFIX/bin/asus-helper gpu set standard"
+        else
+            "$PREFIX/bin/asus-helper" gpu set standard 2>/dev/null || true
+        fi
         if [[ $DRY_RUN == yes || ! -e $dgpu_disable || $(cat "$dgpu_disable") == 0 ]]; then
             as_root rm -f "$blacklist"
         else
@@ -68,6 +86,13 @@ uninstall() {
     say "Stopping and removing the asus-helper daemon"
     as_root systemctl disable --now asus-helperd.service 2>/dev/null || true
     as_root rm -f "$UNIT_DIR/asus-helperd.service"
+    if [[ -e $ETC_UNIT_DIR/asus-helperd.service ]]; then
+        if unit_is_shipped "$ETC_UNIT_DIR/asus-helperd.service"; then
+            as_root rm -f "$ETC_UNIT_DIR/asus-helperd.service"
+        else
+            note "$ETC_UNIT_DIR/asus-helperd.service has local changes and was kept."
+        fi
+    fi
     as_root systemctl daemon-reload
     for bin in "${BINARIES[@]}"; do
         as_root rm -f "$PREFIX/bin/$bin"
@@ -110,7 +135,7 @@ build() {
 # Kestrel is what this project was called before. Whatever its installer
 # put on the machine goes away, the settings come along.
 kestrel_installed() {
-    [[ -e $UNIT_DIR/kestreld.service || -e /etc/kestrel ]] && return 0
+    [[ -e $ETC_UNIT_DIR/kestreld.service || -e /etc/kestrel ]] && return 0
     local bin
     for bin in "${OLD_BINARIES[@]}"; do
         [[ -e $PREFIX/bin/$bin ]] && return 0
@@ -141,7 +166,7 @@ migrate_from_kestrel() {
         fi
     done
 
-    as_root rm -f "$UNIT_DIR/kestreld.service"
+    as_root rm -f "$ETC_UNIT_DIR/kestreld.service"
     local bin
     for bin in "${OLD_BINARIES[@]}"; do
         as_root rm -f "$PREFIX/bin/$bin"
@@ -183,6 +208,28 @@ install_files() {
     as_root install -Dm644 LICENSE "$PREFIX/share/licenses/asus-helper/LICENSE"
     as_root install -dm755 /etc/asus-helper
     as_root install -Dm644 packaging/asus-helperd.service "$UNIT_DIR/asus-helperd.service"
+    migrate_etc_unit
+}
+
+unit_is_shipped() {
+    local sum
+    sum=$(sha256sum "$1" | cut -d' ' -f1)
+    [[ " ${SHIPPED_UNIT_SUMS[*]} " == *" $sum "* ]]
+}
+
+# Earlier versions installed the unit to /etc/systemd/system, where it hides
+# the one under the prefix. An unedited copy is removed; an edited one is kept
+# (it still wins) with a hint, since its edits cannot be merged automatically.
+migrate_etc_unit() {
+    local old=$ETC_UNIT_DIR/asus-helperd.service
+    [[ -e $old ]] || return 0
+    if unit_is_shipped "$old"; then
+        as_root rm -f "$old"
+    else
+        note "WARNING: $old has local changes and overrides the new unit in $UNIT_DIR,"
+        note "         so this upgrade's unit changes do not apply. Move your changes to a"
+        note "         drop-in (sudo systemctl edit asus-helperd) and remove $old."
+    fi
 }
 
 enable_service() {
@@ -209,7 +256,10 @@ check_environment() {
     else
         note "WARNING: $user is not in the wheel group and cannot talk to the daemon."
         note "         Add the user (sudo usermod -aG wheel $user) and log in again,"
-        note "         or change --group in $UNIT_DIR/asus-helperd.service."
+        note "         or use another group with a drop-in (sudo systemctl edit asus-helperd):"
+        note "           [Service]"
+        note "           ExecStart="
+        note "           ExecStart=$PREFIX/bin/asus-helperd --group <group>"
     fi
     for unit in asusd.service supergfxd.service; do
         if systemctl is-active --quiet "$unit" 2>/dev/null; then

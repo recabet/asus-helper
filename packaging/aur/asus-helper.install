@@ -14,5 +14,18 @@ post_upgrade() {
 }
 
 pre_remove() {
+    # Eco blacklists the NVIDIA driver for the next boot. Turn the dGPU back on
+    # first, then drop the blacklist, so the system does not boot without it.
+    local blacklist=/etc/modprobe.d/asus-helper-gpu.conf
+    local dgpu_disable=/sys/class/firmware-attributes/asus-armoury/attributes/dgpu_disable/current_value
+    if [ -e "$blacklist" ]; then
+        asus-helper gpu set standard >/dev/null 2>&1 || true
+        if [ ! -e "$dgpu_disable" ] || [ "$(cat "$dgpu_disable")" = 0 ]; then
+            rm -f "$blacklist"
+        else
+            echo "asus-helper: the dGPU is still off, so $blacklist was kept."
+            echo "  Remove it after switching the dGPU back on, or the NVIDIA driver stays blacklisted."
+        fi
+    fi
     systemctl disable --now asus-helperd.service 2>/dev/null || true
 }

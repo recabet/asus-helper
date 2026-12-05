@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use asus_helper_core::fan::{Fan, FanCurve};
-use asus_helper_core::ipc::{Client, Request, Response, Sensors, ServerMsg, Status};
+use asus_helper_core::ipc::{Client, ClientError, Request, Response, Sensors, ServerMsg, Status};
 
 /// Called whenever the shared state changed (to repaint or refresh).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -236,17 +236,25 @@ fn request_loop(inner: &Inner) {
             Request::DefaultFanCurve { fan } => Some(*fan),
             _ => None,
         };
-        let result = (|| {
+        let send = |client: &mut Option<Client>| {
             if client.is_none() {
                 let new = Client::connect(&inner.socket)?;
                 new.set_read_timeout(Some(REQUEST_TIMEOUT))?;
-                client = Some(new);
+                *client = Some(new);
             }
             client
                 .as_mut()
                 .expect("connected above")
-                .request(job.request)
-        })();
+                .request(job.request.clone())
+        };
+        let reused = client.is_some();
+        let mut result = send(&mut client);
+        if reused && result.as_ref().is_err_and(is_dead_connection) {
+            // The kept connection died with the daemon (restart, upgrade):
+            // the request never got through, so send it on a fresh one.
+            client = None;
+            result = send(&mut client);
+        }
 
         {
             let mut state = lock(&inner.state);
@@ -265,6 +273,19 @@ fn request_loop(inner: &Inner) {
         }
         lock(&inner.queue).running = None;
         (inner.wake)();
+    }
+}
+
+/// A failure meaning the connection was already gone (not a timeout).
+fn is_dead_connection(e: &ClientError) -> bool {
+    use std::io::ErrorKind::*;
+    match e {
+        ClientError::Io(io) => matches!(
+            io.kind(),
+            BrokenPipe | ConnectionReset | ConnectionAborted | UnexpectedEof | NotConnected
+        ),
+        ClientError::Protocol(msg) => msg == "the daemon closed the connection",
+        _ => false,
     }
 }
 
