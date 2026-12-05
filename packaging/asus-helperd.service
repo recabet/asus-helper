@@ -60,7 +60,9 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
+# @module: modprobe, run when the dGPU comes back on, loads the NVIDIA driver
+# with finit_module(), which @system-service does not allow.
+SystemCallFilter=@system-service @module
 SystemCallErrorNumber=EPERM
 
 [Install]
