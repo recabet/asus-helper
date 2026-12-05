@@ -106,3 +106,24 @@ fn without_rapl_the_kernel_minimum_stays() {
     });
     assert!(!r.ok);
 }
+
+/// Removing a RAPL-enforced limit without a profile write (the mode keeps a
+/// fan curve, so no profile rewrite is needed) must still lift the cap.
+#[test]
+fn resetting_limits_lifts_the_rapl_cap_without_a_profile_write() {
+    let mut rig = rig_with_rapl();
+    assert!(
+        rig.set_curve(None, asus_helper_core::fan::Fan::Cpu, GOOD_CURVE)
+            .ok
+    );
+    let r = rig.set_limits(None, &[("ppt_pl1_spl", 15), ("ppt_pl2_sppt", 20)]);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(rapl(&rig, 0), vec!["15000000"; 2]);
+
+    rig.ok(Request::ResetLimits {
+        mode: None,
+        names: vec![],
+    });
+    assert_eq!(rapl(&rig, 0), vec!["110000000"; 2]);
+    assert_eq!(rapl(&rig, 1), vec!["110000000"; 2]);
+}

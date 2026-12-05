@@ -73,7 +73,19 @@ pub struct Options {
     /// NVIDIA clock access. `None`: load NVML on a real machine with an
     /// NVIDIA GPU (tests inject a fake).
     pub clock_backend: Option<Arc<dyn ClockBackend>>,
+    /// When to write the custom fan curves again after a profile switch
+    /// (see [`CURVE_RECHECK`]); tests shorten it.
+    pub curve_recheck: Vec<Duration>,
+    /// How often a switch-off refused because the dGPU was in use is tried
+    /// again.
+    pub gpu_retry: Duration,
 }
+
+/// After a profile switch some firmware (seen on the GU605) takes the fans
+/// back about 20 s later and runs them on its own, while the custom curves
+/// still read back as enabled. Writing the curves again after that holds, so
+/// they are written again at these delays.
+pub const CURVE_RECHECK: [Duration; 2] = [Duration::from_secs(25), Duration::from_secs(60)];
 
 impl Options {
     pub fn new(fs: SysFs, config_path: impl Into<PathBuf>, state_dir: impl Into<PathBuf>) -> Self {
@@ -84,6 +96,8 @@ impl Options {
             settle: None,
             gpu_timeout: Duration::from_secs(10),
             clock_backend: None,
+            curve_recheck: CURVE_RECHECK.to_vec(),
+            gpu_retry: Duration::from_secs(10),
         }
     }
 }
@@ -170,6 +184,8 @@ struct GpuState {
     pending: Option<Receiver<Result<()>>>,
     /// Target of the switch that is still executing.
     pending_target: Option<GpuMode>,
+    /// The dGPU was in use when it was to be switched off: try again then.
+    retry_at: Option<Instant>,
 }
 
 pub struct Daemon {
@@ -212,6 +228,8 @@ pub struct Daemon {
     /// Settings other programs (or hotkeys) change behind our back, as last
     /// seen; a difference is announced to subscribers.
     external: Option<ExternalState>,
+    /// Pending re-writes of the fan curves after a profile switch.
+    curve_rechecks: Vec<Instant>,
 }
 
 /// See [`Daemon::external`].
@@ -224,15 +242,25 @@ struct ExternalState {
 
 type Outcome = Result<(Option<String>, Report)>;
 
+/// The message for a GPU mode that waits for the dGPU to be released.
+fn busy_message(mode: GpuMode, e: &Error) -> String {
+    format!(
+        "{e}. {} stays selected and is applied as soon as the dGPU is free, \
+         at the latest at the next boot",
+        mode.label()
+    )
+}
+
 /// How often the clock settings are checked while the dGPU is awake: the
 /// driver drops them when the GPU is reinitialised.
 const CLOCK_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Default)]
 struct ClockState {
-    /// Settings written for the active mode and believed to be in force;
+    /// Settings written for the active mode and believed to be in force,
+    /// as (asked for, written after clamping to the driver's ranges);
     /// `None` while unknown (never written, or the dGPU was off or asleep).
-    applied: Option<GpuClocks>,
+    applied: Option<(GpuClocks, GpuClocks)>,
     /// Last reading of the driver, for the ranges and the status.
     reading: Option<ClockReading>,
     message: Option<String>,
@@ -339,6 +367,7 @@ impl Daemon {
             clocks: ClockState::default(),
             changed: false,
             external: None,
+            curve_rechecks: Vec::new(),
         };
         daemon.gpu.boot_mux = daemon.load_boot_mux();
         daemon.written_limits = daemon.load_written_limits();
@@ -463,7 +492,9 @@ impl Daemon {
         }
         self.check_external_profile();
         self.check_overrides_intact();
+        self.recheck_curves();
         self.poll_gpu_switch();
+        self.retry_gpu();
         self.check_gpu_clocks();
         self.check_external_settings();
     }
@@ -557,6 +588,7 @@ impl Daemon {
             self.save_config(&mut report);
         }
         report.merge(self.apply_mode(false));
+        self.schedule_curve_rechecks();
         report.log("external profile change");
         self.changed = true;
     }
@@ -581,6 +613,9 @@ impl Daemon {
         info!("custom fan curves were switched off externally; re-applying the mode");
         self.applied.clear_overrides();
         let report = self.apply_mode(false);
+        // The thermal policy was written: the firmware may take the fans
+        // back again a little later.
+        self.schedule_curve_rechecks();
         report.log("restore overrides");
         self.changed = true;
     }
@@ -692,11 +727,15 @@ impl Daemon {
                     )),
                 }
                 info!(mode = %mode.name, profile = %mode.base, "profile set");
+                self.schedule_curve_rechecks();
             }
             self.applied.profile = Some(mode.base);
         }
 
         if !wrote_profile && self.applied == desired {
+            // Limits taken back above may have been enforced through RAPL,
+            // which `applied` does not track: bring RAPL in line too.
+            self.apply_rapl(&desired, &mut report);
             self.apply_gpu_clocks(false, &mut report);
             return report;
         }
@@ -705,6 +744,46 @@ impl Daemon {
         self.apply_limits(&desired, &mut report);
         self.apply_gpu_clocks(false, &mut report);
         report
+    }
+
+    fn schedule_curve_rechecks(&mut self) {
+        let now = Instant::now();
+        self.curve_rechecks = self.opts.curve_recheck.iter().map(|d| now + *d).collect();
+    }
+
+    /// Write the custom fan curves again once a recheck is due (see
+    /// [`CURVE_RECHECK`]).
+    fn recheck_curves(&mut self) {
+        let now = Instant::now();
+        let before = self.curve_rechecks.len();
+        self.curve_rechecks.retain(|t| *t > now);
+        if self.curve_rechecks.len() == before {
+            return;
+        }
+        let mode = self.config.active().clone();
+        let mut report = Report::default();
+        let desired = self.desired_state(&mode, &mut report);
+        if !desired.curves.is_empty() {
+            debug!("writing the fan curves again after the profile switch");
+            self.applied.curves.clear();
+            self.apply_curves(&desired, &mut report);
+        } else if desired.default_curves && self.applied.default_curves {
+            // The firmware's defaults activated as custom curves (for CPU
+            // limits): write the remembered curves again, without reloading
+            // them (that would re-send the thermal policy once more).
+            let profile = self.applied.profile.unwrap_or(mode.base);
+            for fan in self.curve_fans() {
+                if let Some(curve) = self.default_curves.get(&(profile, fan)).copied() {
+                    if let Err(e) = self.hw.fans.write_firmware_curve(&self.fs, fan, &curve) {
+                        report.warnings.push(format!(
+                            "the default {} fan curve could not be written again: {e}",
+                            fan.label()
+                        ));
+                    }
+                }
+            }
+        }
+        report.log("fan curve recheck");
     }
 
     fn apply_curves(&mut self, desired: &Applied, report: &mut Report) {
@@ -725,6 +804,7 @@ impl Daemon {
                     Ok(()) => {
                         self.applied.clear_overrides();
                         self.settle();
+                        self.schedule_curve_rechecks();
                     }
                     Err(e) => report.errors.push(format!(
                         "could not return the {} fan to automatic control: {e}",
@@ -782,6 +862,7 @@ impl Daemon {
         }
         self.applied.clear_overrides();
         self.settle();
+        self.schedule_curve_rechecks();
 
         let mut activated = false;
         for fan in &fans {
@@ -1356,6 +1437,7 @@ impl Daemon {
         }
         self.applied.clear_overrides();
         self.settle();
+        self.schedule_curve_rechecks();
         for f in &fans {
             match self.hw.fans.read_curve(&self.fs, *f) {
                 Ok(curve) => {
@@ -1549,6 +1631,7 @@ impl Daemon {
         }
         let want = self.next_boot_dgpu_off();
         let blacklisted = gpu::nvidia_blacklisted(&self.fs);
+        let mut lifted = false;
         if want && !blacklisted {
             match gpu::blacklist_nvidia(&self.fs) {
                 Ok(()) => info!("next boot is in Eco: NVIDIA driver blacklisted"),
@@ -1556,7 +1639,10 @@ impl Daemon {
             }
         } else if !want && blacklisted {
             match gpu::unblacklist_nvidia(&self.fs) {
-                Ok(()) => info!("dGPU stays on: NVIDIA driver blacklist removed"),
+                Ok(()) => {
+                    info!("dGPU stays on: NVIDIA driver blacklist removed");
+                    lifted = true;
+                }
                 Err(e) => warn!("could not remove {}: {e}", gpu::NVIDIA_BLACKLIST),
             }
         }
@@ -1565,7 +1651,11 @@ impl Daemon {
         let hw = self.gpu_hw();
         let wired = hw.effective(self.gpu.boot_mux) == Some(GpuMode::Ultimate);
         let needed = wired || (hw.dgpu_disabled == Some(false) && !want);
-        if needed && gpu::has_nvidia_gpu(&self.fs) && !gpu::nvidia_drm_loaded(&self.fs) {
+        // Only when asus-helper manages the GPU (a mode is chosen) or its own
+        // blacklist kept the driver out: otherwise whoever left the driver
+        // unloaded (nouveau, passthrough, their own blacklist) meant it.
+        let ours = self.config.gpu_mode.is_some() || lifted;
+        if needed && ours && gpu::has_nvidia_gpu(&self.fs) && !gpu::nvidia_drm_loaded(&self.fs) {
             gpu::load_nvidia(&self.fs);
         }
     }
@@ -1592,7 +1682,7 @@ impl Daemon {
             }
             return;
         };
-        if !force && self.clocks.applied == Some(wanted) {
+        if !force && self.clocks.applied.map(|a| a.0) == Some(wanted) {
             return;
         }
         let reading = match backend.read(&dgpu.addr) {
@@ -1610,10 +1700,10 @@ impl Daemon {
         let target = clocks.target(reading.min_core_clock);
         match backend.apply(&dgpu.addr, &target) {
             Ok(()) => {
-                if self.clocks.applied != Some(clocks) {
+                if self.clocks.applied.map(|a| a.1) != Some(clocks) {
                     info!(clocks = %clocks, "GPU clocks applied");
                 }
-                self.clocks.applied = Some(clocks);
+                self.clocks.applied = Some((wanted, clocks));
                 self.clocks.message = None;
                 self.clocks.failed_at = None;
                 self.clocks.last_check = Some(Instant::now());
@@ -1659,7 +1749,7 @@ impl Daemon {
             .failed_at
             .is_none_or(|t| t.elapsed() >= CLOCK_CHECK_INTERVAL);
         let mut report = Report::default();
-        if self.clocks.applied != Some(wanted) {
+        if self.clocks.applied.map(|a| a.0) != Some(wanted) {
             if !retry_due {
                 return;
             }
@@ -1672,7 +1762,9 @@ impl Daemon {
             self.clocks.last_check = Some(Instant::now());
             let backend = self.clock_backend.clone().expect("checked above");
             if let Ok(reading) = backend.read(&dgpu.addr) {
-                let target = wanted.target(reading.min_core_clock);
+                // Compare with what was written (clamped), not what was asked.
+                let written = self.clocks.applied.map_or(wanted, |a| a.1);
+                let target = written.target(reading.min_core_clock);
                 let lost = reading.core_offset != target.core_offset
                     || reading.mem_offset != target.mem_offset;
                 self.clocks.reading = Some(reading);
@@ -1704,7 +1796,7 @@ impl Daemon {
                 }
                 .normalized()
             }),
-            applied: self.clocks.applied.filter(|_| awake),
+            applied: self.clocks.applied.map(|a| a.1).filter(|_| awake),
             message: self.clocks.message.clone(),
         })
     }
@@ -1801,6 +1893,12 @@ impl Daemon {
                         ))
                     }
                 };
+                // The selection may have changed while the switch was
+                // blocked (it was refused as busy then): catch up now.
+                let wanted = self.config.gpu_mode.map(|m| m.resolve(self.ac_online()));
+                if wanted.is_some() && wanted != target {
+                    self.gpu.retry_at = Some(Instant::now());
+                }
                 self.changed = true;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -1811,14 +1909,62 @@ impl Daemon {
         }
     }
 
+    /// Processes holding the dGPU, without the daemon's own helpers (the
+    /// telemetry poller's `nvidia-smi`), which exit by themselves.
+    fn foreign_gpu_holders(&self, nodes: &[String]) -> Vec<Holder> {
+        let me = std::process::id();
+        let mut holders = find_gpu_holders(&self.fs, nodes);
+        holders.retain(|h| h.pid != me && gpu::parent_pid(&self.fs, h.pid) != Some(me));
+        holders
+    }
+
     fn apply_gpu_logged(&mut self, mode: GpuMode, context: &str) {
         match self.apply_gpu(mode, false) {
             Ok(Some(msg)) => info!("{context}: GPU: {msg}"),
             Ok(None) => {}
+            Err(e @ Error::Busy(_)) => {
+                warn!("{context}: GPU mode {mode} not applied yet: {e}");
+                self.gpu.message = Some(busy_message(mode, &e));
+                // The next boot may be in Eco now: blacklist the driver for it.
+                self.sync_nvidia_blacklist();
+            }
             Err(e) => {
                 warn!("{context}: GPU mode {mode} not applied: {e}");
                 self.gpu.message = Some(format!("{} was not applied: {e}", mode.label()));
             }
+        }
+    }
+
+    /// Try again a switch-off that was refused because the dGPU was in use,
+    /// so the selected mode takes effect as soon as the dGPU is free, and
+    /// the message names whoever still holds it.
+    fn retry_gpu(&mut self) {
+        let Some(at) = self.gpu.retry_at else {
+            return;
+        };
+        if Instant::now() < at {
+            return;
+        }
+        self.gpu.retry_at = None;
+        let Some(mode) = self.config.gpu_mode else {
+            return;
+        };
+        let before = (self.gpu.message.clone(), self.gpu.holders.clone());
+        match self.apply_gpu(mode, false) {
+            Ok(note) => {
+                info!("the dGPU is free now: GPU mode {mode} applied");
+                self.gpu.message = note;
+            }
+            Err(e @ Error::Busy(_)) => {
+                self.gpu.message = Some(busy_message(mode, &e));
+                self.sync_nvidia_blacklist();
+            }
+            Err(e) => {
+                self.gpu.message = Some(format!("{} was not applied: {e}", mode.label()));
+            }
+        }
+        if (self.gpu.message.clone(), self.gpu.holders.clone()) != before {
+            self.changed = true;
         }
     }
 
@@ -1837,9 +1983,11 @@ impl Daemon {
         let dgpu = Dgpu::discover(&self.fs);
         let plan = plan_transition(&hw, self.gpu.boot_mux, target, dgpu.as_ref())?;
         self.gpu.holders.clear();
+        self.gpu.retry_at = None;
 
         if plan.disables_dgpu() {
             if hw.dgpu_powered == Some(true) {
+                self.gpu.retry_at = Some(Instant::now() + self.opts.gpu_retry);
                 return Err(Error::Busy(
                     "the dGPU is powered up and in use; close the programs using it first".into(),
                 ));
@@ -1848,22 +1996,21 @@ impl Daemon {
                 .as_ref()
                 .map(|d| d.drm_nodes(&self.fs))
                 .unwrap_or_default();
-            let mut holders = find_gpu_holders(&self.fs, &nodes);
+            let mut holders = self.foreign_gpu_holders(&nodes);
             let units: Vec<&str> = holders.iter().filter_map(gpu::service_of).collect();
             if !units.is_empty() && units.len() == holders.len() {
                 // Only NVIDIA's own background services hold the dGPU.
                 if gpu::stop_units(&self.fs, &units) {
-                    holders = find_gpu_holders(&self.fs, &nodes);
+                    holders = self.foreign_gpu_holders(&nodes);
                 }
             }
             if !holders.is_empty() {
                 let list = describe_holders(&holders);
                 if !force {
+                    let why = gpu::describe_busy(&holders);
                     self.gpu.holders = holders;
-                    return Err(Error::Busy(format!(
-                        "the dGPU is in use by {list}; powering it off now could hang the system. \
-                         Close these programs (or pass --force to switch anyway)"
-                    )));
+                    self.gpu.retry_at = Some(Instant::now() + self.opts.gpu_retry);
+                    return Err(Error::Busy(why));
                 }
                 warn!("powering the dGPU off although it is in use by {list} (forced)");
             }
@@ -1968,12 +2115,11 @@ impl Daemon {
             Err(e @ Error::Busy(_)) => {
                 // The selection is kept: it is applied at the next start,
                 // before anything has opened the GPU.
-                let msg = format!(
-                    "{e}. {} stays selected and will be applied at the next boot",
-                    mode.label()
-                );
+                let msg = busy_message(mode, &e);
                 self.gpu.message = Some(msg.clone());
                 self.changed = true;
+                // The next boot is in Eco now: blacklist the driver for it.
+                self.sync_nvidia_blacklist();
                 Err(Error::Busy(msg))
             }
             Err(e) => {

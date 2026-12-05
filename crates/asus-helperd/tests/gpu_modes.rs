@@ -56,10 +56,11 @@ fn eco_is_refused_while_processes_hold_the_gpu() {
     let r = rig.err(gpu(GpuMode::Eco));
     assert_eq!(r.error_kind, Some(ErrorKind::Busy));
     let error = r.error.unwrap();
-    assert!(error.contains("Hyprland (pid 812)"), "{error}");
+    // The display server cannot be closed: log out or reboot instead.
+    assert!(error.starts_with("Hyprland keeps the dGPU open"), "{error}");
+    assert!(error.contains("log out or reboot"), "{error}");
     assert!(error.contains("noctalia (pid 950)"), "{error}");
     assert!(!error.contains("alacritty"), "{error}");
-    assert!(error.contains("--force"), "{error}");
     assert!(rig.writes().is_empty(), "{:?}", rig.short_writes());
 
     // The choice is remembered and the blockers are reported.
@@ -370,23 +371,28 @@ fn a_blocked_detach_does_not_hang_the_daemon() {
     let r = rig.err(gpu(GpuMode::Standard));
     assert_eq!(r.error_kind, Some(ErrorKind::Busy));
 
-    // The holder exits: the kernel lets go and the switch completes.
+    // The holder exits: the kernel lets go and the switch completes. Standard
+    // was chosen meanwhile (and kept as the selection), so the daemon then
+    // catches up with it instead of staying in Eco.
     *hook.released.lock().unwrap() = true;
     hook.wake.notify_all();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         rig.daemon.tick();
         let status = rig.daemon.status(false);
-        if status.gpu.effective == Some(GpuMode::Eco) && status.gpu.message.is_none() {
+        if status.gpu.effective == Some(GpuMode::Standard)
+            && status.gpu.mode == Some(GpuMode::Standard)
+            && status.gpu.message.is_none()
+        {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "switch never completed: {status:?}"
+            "never caught up with Standard: {status:?}"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(rig.machine.get(&attr("dgpu_disable")), "1");
+    assert_eq!(rig.machine.get(&attr("dgpu_disable")), "0");
 }
 
 // --- NVIDIA driver blacklist -------------------------------------------------
@@ -495,4 +501,78 @@ fn nvidia_background_services_are_recognised() {
         Some("nvidia-persistenced.service")
     );
     assert_eq!(service_of(&holder("Hyprland")), None);
+}
+
+/// Eco refused because the session holds the dGPU is applied at the next
+/// boot, so that boot must find the driver blacklisted too.
+#[test]
+fn eco_deferred_by_a_busy_dgpu_blacklists_the_driver_for_the_next_boot() {
+    let mut rig = Rig::started();
+    rig.machine.add_process(1, "systemd", &["/dev/dri/card0"]);
+    rig.machine
+        .add_process(1264, "Hyprland", &["/dev/dri/card0", "/dev/nvidiactl"]);
+    let error = rig.err(gpu(GpuMode::Eco)).error.unwrap();
+    assert!(error.contains("at the latest at the next boot"), "{error}");
+    assert!(!error.contains("systemd"), "{error}");
+    assert!(blacklisted(&rig), "the next boot is in Eco");
+
+    // Changing one's mind lifts it again.
+    rig.ok(gpu(GpuMode::Standard));
+    assert!(!blacklisted(&rig));
+}
+
+/// A switch-off refused because the dGPU was in use is tried again, so it
+/// happens once the dGPU is free, and the message follows who holds it.
+#[test]
+fn eco_refused_while_busy_is_applied_once_the_dgpu_is_free() {
+    let mut rig = Rig::started();
+    let mut opts = Rig::options_for(&rig.dir, &rig.fs);
+    opts.gpu_retry = Duration::ZERO;
+    rig.daemon = Daemon::new(opts);
+    rig.daemon.startup();
+    rig.machine
+        .add_process(1264, "Hyprland", &["/dev/dri/card0"]);
+    rig.machine.add_process(1281, "noctalia", &["/dev/nvidia0"]);
+    rig.err(gpu(GpuMode::Eco));
+    let message = rig.daemon.status(false).gpu.message.unwrap();
+    assert!(message.contains("noctalia"), "{message}");
+    assert!(message.contains("as soon as the dGPU is free"), "{message}");
+
+    // noctalia lets go: the message no longer names it.
+    rig.machine.remove_process(1281);
+    rig.clear();
+    rig.ticks(1);
+    let message = rig.daemon.status(false).gpu.message.unwrap();
+    assert!(!message.contains("noctalia"), "{message}");
+    assert!(message.contains("Hyprland"), "{message}");
+    assert!(rig.writes().is_empty(), "{:?}", rig.short_writes());
+
+    // The session ends: Eco goes through without being asked again.
+    rig.machine.remove_process(1264);
+    rig.ticks(1);
+    assert_eq!(rig.short_writes(), eco_writes());
+    let status = rig.daemon.status(false);
+    assert_eq!(status.gpu.effective, Some(GpuMode::Eco));
+    assert_eq!(status.gpu.message, None);
+    assert!(status.gpu.holders.is_empty());
+
+    // And it is not tried again.
+    rig.clear();
+    rig.ticks(3);
+    assert!(rig.writes().is_empty(), "{:?}", rig.short_writes());
+}
+
+/// The daemon's own helpers (the telemetry poller's nvidia-smi) exit by
+/// themselves and must not block a switch or be named as holders.
+#[test]
+fn the_daemons_own_nvidia_smi_does_not_block_eco() {
+    let mut rig = Rig::started();
+    rig.machine
+        .add_process(4242, "nvidia-smi", &["/dev/nvidiactl", "/dev/nvidia0"]);
+    rig.machine.set(
+        "/proc/4242/status",
+        &format!("Name:\tnvidia-smi\nPPid:\t{}\n", std::process::id()),
+    );
+    rig.ok(gpu(GpuMode::Eco));
+    assert_eq!(rig.short_writes(), eco_writes());
 }

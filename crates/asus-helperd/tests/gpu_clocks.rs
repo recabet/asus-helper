@@ -250,3 +250,16 @@ fn a_failing_gpu_is_retried_slowly_and_its_error_goes_with_eco() {
     assert!(!status.dgpu_present);
     assert_eq!(status.message, None);
 }
+
+/// A cap above what the driver allows is clamped when written; it must not be
+/// rewritten on every tick because the clamped value differs from the asked.
+#[test]
+fn a_clamped_cap_is_written_once() {
+    let (mut rig, fake) = rig(false);
+    set(&mut rig, None, None, None, Some(3500));
+    assert!(applies(&fake).is_empty(), "asleep: nothing written");
+
+    set_awake(&rig, true);
+    rig.ticks(5);
+    assert_eq!(applies(&fake).len(), 1, "{:?}", applies(&fake));
+}

@@ -422,9 +422,45 @@ impl Config {
     }
 
     pub fn from_toml(text: &str) -> Result<(Self, Vec<String>)> {
-        let mut config: Config = toml::from_str(text).map_err(|e| Error::Config(e.to_string()))?;
-        let notes = config.normalize();
+        let (mut config, mut notes) = match toml::from_str::<Config>(text) {
+            Ok(config) => (config, Vec::new()),
+            Err(e) => Self::without_bad_curves(text).ok_or_else(|| Error::Config(e.to_string()))?,
+        };
+        notes.extend(config.normalize());
         Ok((config, notes))
+    }
+
+    /// One malformed fan curve (a hand edit with seven points, say) would
+    /// make the whole file unreadable and lose every setting in it, the GPU
+    /// mode included. Drop such curves and keep the rest; `None` if that
+    /// does not help.
+    fn without_bad_curves(text: &str) -> Option<(Self, Vec<String>)> {
+        let mut value: toml::Value = toml::from_str(text).ok()?;
+        let mut notes = Vec::new();
+        for mode in value.get_mut("mode")?.as_array_mut()? {
+            let Some(table) = mode.as_table_mut() else {
+                continue;
+            };
+            let name = table
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("?")
+                .to_string();
+            for key in ["cpu_curve", "gpu_curve", "mid_curve"] {
+                let bad = table
+                    .get(key)
+                    .is_some_and(|v| v.clone().try_into::<FanCurve>().is_err());
+                if bad {
+                    table.remove(key);
+                    notes.push(format!("ignored the invalid {key} of mode {name}"));
+                }
+            }
+        }
+        if notes.is_empty() {
+            return None;
+        }
+        let config: Config = value.try_into().ok()?;
+        Some((config, notes))
     }
 
     pub fn to_toml(&self) -> Result<String> {
@@ -468,6 +504,33 @@ const HEADER: &str =
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn one_bad_curve_does_not_lose_the_rest_of_the_config() {
+        let text = r#"
+active_mode = "Turbo"
+gpu_mode = "eco"
+
+[[mode]]
+name = "Turbo"
+base = "performance"
+cpu_curve = [[30, 0], [40, 10], [50, 20], [60, 30], [70, 40], [80, 60], [90, 80]]
+gpu_curve = "30:0,40:10,50:20,60:35,70:50,80:70,90:85,100:100"
+"#;
+        let (config, notes) = Config::from_toml(text).unwrap();
+        assert_eq!(config.gpu_mode, Some(crate::gpu::GpuMode::Eco));
+        let turbo = config.mode("Turbo").unwrap();
+        assert!(turbo.cpu_curve.is_none());
+        assert!(turbo.gpu_curve.is_some());
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("cpu_curve") && n.contains("Turbo")),
+            "{notes:?}"
+        );
+        // Anything else that is wrong still fails.
+        assert!(Config::from_toml("active_mode = [").is_err());
+    }
     use super::*;
     use crate::keyboard::{Color, RgbMode, RgbSpeed};
 
@@ -605,17 +668,20 @@ mod tests {
         assert!(mode.cpu_curve.is_some());
         assert_eq!(mode.cpu_curve, mode.gpu_curve);
 
-        let bad = text.replace("100:100\"", "100:300\"");
-        let err = Config::from_toml(&bad).unwrap_err().to_string();
-        assert!(
-            err.contains("cpu_curve") || err.contains("300") || err.contains("percent"),
-            "{err}"
-        );
-        let bad = text.replace(
-            "cpu_curve = \"30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100\"",
-            "cpu_curve = 7",
-        );
-        assert!(Config::from_toml(&bad).is_err());
+        // A bad curve is dropped with a note; the rest of the file stays.
+        for bad in [
+            text.replace("100:100\"", "100:300\""),
+            text.replace(
+                "cpu_curve = \"30:0,40:5,50:10,60:20,70:35,80:55,90:65,100:100\"",
+                "cpu_curve = 7",
+            ),
+        ] {
+            let (config, notes) = Config::from_toml(&bad).unwrap();
+            let mode = config.mode("Balanced").unwrap();
+            assert!(mode.cpu_curve.is_none());
+            assert!(mode.gpu_curve.is_some());
+            assert!(notes.iter().any(|n| n.contains("cpu_curve")), "{notes:?}");
+        }
     }
 
     /// The example in the README must stay a configuration the daemon

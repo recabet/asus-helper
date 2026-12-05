@@ -221,6 +221,14 @@ pub fn find_gpu_holders(fs: &SysFs, drm_nodes: &[String]) -> Vec<Holder> {
     holders
 }
 
+/// Parent process of `pid`, from `/proc/<pid>/status`.
+pub fn parent_pid(fs: &SysFs, pid: u32) -> Option<u32> {
+    fs.read_opt(&format!("/proc/{pid}/status"))?
+        .lines()
+        .find_map(|l| l.strip_prefix("PPid:"))
+        .and_then(|v| v.trim().parse().ok())
+}
+
 /// Short human readable list of holders for error messages.
 pub fn describe_holders(holders: &[Holder]) -> String {
     const SHOWN: usize = 6;
@@ -229,6 +237,75 @@ pub fn describe_holders(holders: &[Holder]) -> String {
         parts.push(format!("and {} more", holders.len() - SHOWN));
     }
     parts.join(", ")
+}
+
+/// Display servers. They keep the dGPU open for as long as they run, to
+/// drive the outputs wired to it, so they cannot be "closed" like a program.
+const DISPLAY_SERVERS: [&str; 12] = [
+    "Hyprland",
+    "sway",
+    "niri",
+    "kwin_wayland",
+    "gnome-shell",
+    "Xorg",
+    "Xwayland",
+    "cosmic-comp",
+    "labwc",
+    "river",
+    "weston",
+    "wayfire",
+];
+
+impl Holder {
+    /// A display server, which only lets go when the session ends.
+    pub fn is_display_server(&self) -> bool {
+        DISPLAY_SERVERS.contains(&self.name.as_str())
+    }
+
+    /// systemd and logind hold copies of the display server's device files
+    /// (logind hands them out, systemd keeps them across logind restarts).
+    /// They let go together with the display server, so they are not worth
+    /// naming to the user.
+    pub fn is_session_manager(&self) -> bool {
+        self.pid == 1 || self.name == "systemd-logind"
+    }
+}
+
+/// The holders worth showing the user: session managers are left out unless
+/// nothing else holds the GPU.
+pub fn shown_holders(holders: &[Holder]) -> Vec<&Holder> {
+    let shown: Vec<&Holder> = holders.iter().filter(|h| !h.is_session_manager()).collect();
+    if shown.is_empty() {
+        holders.iter().collect()
+    } else {
+        shown
+    }
+}
+
+/// Why the dGPU cannot be switched off now, for the user.
+pub fn describe_busy(holders: &[Holder]) -> String {
+    let shown = shown_holders(holders);
+    let (servers, programs): (Vec<&Holder>, Vec<&Holder>) =
+        shown.into_iter().partition(|h| h.is_display_server());
+    let list =
+        |hs: &[&Holder]| describe_holders(&hs.iter().map(|h| (*h).clone()).collect::<Vec<_>>());
+    if servers.is_empty() {
+        return format!(
+            "the dGPU is in use by {}; powering it off now could hang the system. \
+             Close these programs (or pass --force to switch anyway)",
+            list(&programs)
+        );
+    }
+    let names: Vec<&str> = servers.iter().map(|h| h.name.as_str()).collect();
+    let mut msg = format!(
+        "{} keeps the dGPU open for the display outputs wired to it, so the dGPU can only be \
+         switched off when you log out or reboot",
+        names.join(" and ")
+    );
+    if !programs.is_empty() {
+        msg.push_str(&format!(" (also in use by {})", list(&programs)));
+    }
+    msg
 }
 
 /// State of the firmware GPU switches. `None` means the switch is absent.
@@ -584,10 +661,24 @@ pub fn load_nvidia(fs: &SysFs) {
     if !fs.is_real() {
         return;
     }
-    match Command::new("modprobe").arg("nvidia_drm").status() {
-        Ok(s) if s.success() => tracing::info!("NVIDIA driver loaded"),
-        Ok(s) => tracing::warn!("modprobe nvidia_drm exited with {s}"),
-        Err(e) => tracing::warn!("could not run modprobe: {e}"),
+    let mut child = match Command::new("modprobe").arg("nvidia_drm").spawn() {
+        Ok(c) => c,
+        Err(e) => return tracing::warn!("could not run modprobe: {e}"),
+    };
+    // A module load can hang in the kernel (a GPU that does not answer).
+    // Stop waiting after a while so the daemon keeps working; the load
+    // itself cannot be interrupted, so modprobe is left to finish.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return tracing::info!("NVIDIA driver loaded"),
+            Ok(Some(s)) => return tracing::warn!("modprobe nvidia_drm exited with {s}"),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Ok(None) => return tracing::warn!("modprobe nvidia_drm still running after 30 s"),
+            Err(e) => return tracing::warn!("could not wait for modprobe: {e}"),
+        }
     }
 }
 
@@ -686,6 +777,35 @@ mod tests {
         m.remove_process(1203);
         m.remove_process(77);
         assert!(find_gpu_holders(&fs, &nodes).is_empty());
+    }
+
+    #[test]
+    fn busy_message_explains_display_servers_and_hides_session_managers() {
+        let h = |pid: u32, name: &str| Holder {
+            pid,
+            name: name.into(),
+            nodes: vec!["/dev/dri/card0".into()],
+        };
+        let msg = describe_busy(&[
+            h(1, "systemd"),
+            h(839, "systemd-logind"),
+            h(1264, "Hyprland"),
+            h(10510, "clion"),
+        ]);
+        assert!(msg.starts_with("Hyprland keeps the dGPU open"), "{msg}");
+        assert!(msg.contains("log out or reboot"), "{msg}");
+        assert!(msg.contains("also in use by clion (pid 10510)"), "{msg}");
+        assert!(!msg.contains("systemd"), "{msg}");
+        assert!(!msg.contains("--force"), "{msg}");
+
+        let msg = describe_busy(&[h(1203, "python")]);
+        assert!(msg.contains("in use by python (pid 1203)"), "{msg}");
+        assert!(msg.contains("--force"), "{msg}");
+
+        // Left alone, session managers are still named.
+        let only = [h(839, "systemd-logind")];
+        assert_eq!(shown_holders(&only).len(), 1);
+        assert!(describe_busy(&only).contains("systemd-logind"));
     }
 
     fn hw(mux: i64, disabled: bool) -> GpuHw {

@@ -439,10 +439,10 @@ fn gpu_commands() {
 
     bench
         .machine
-        .add_process(812, "Hyprland", &["/dev/dri/card0", "/dev/nvidia0"]);
+        .add_process(812, "blender", &["/dev/dri/card0", "/dev/nvidia0"]);
     let (code, err) = bench.fail(&["gpu", "set", "eco"]);
     assert_eq!(code, 1);
-    assert!(err.contains("Hyprland (pid 812)"), "{err}");
+    assert!(err.contains("blender (pid 812)"), "{err}");
     assert!(err.contains("--force"), "{err}");
     assert_eq!(bench.attr("dgpu_disable"), "0");
     let shown = bench.ok(&["gpu", "get"]);
@@ -450,7 +450,7 @@ fn gpu_commands() {
         shown.contains("Eco selected, currently Standard"),
         "{shown}"
     );
-    assert!(shown.contains("in use by Hyprland (pid 812)"), "{shown}");
+    assert!(shown.contains("in use by blender (pid 812)"), "{shown}");
 
     bench.ok(&["gpu", "set", "eco", "--force"]);
     assert_eq!(bench.attr("dgpu_disable"), "1");

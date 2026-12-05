@@ -622,3 +622,33 @@ fn unreadable_configuration_is_kept_and_defaults_are_used() {
         "active_mode = [broken"
     );
 }
+
+/// Some firmware takes the fans back ~20 s after a profile switch although
+/// the custom curves still read back as enabled, so the curves are written
+/// again after the switch (here with no delay), once per scheduled recheck.
+#[test]
+fn custom_curves_are_written_again_after_a_profile_switch() {
+    let mut rig = Rig::new();
+    let mut opts = Rig::options_for(&rig.dir, &rig.fs);
+    opts.curve_recheck = vec![std::time::Duration::ZERO];
+    rig.daemon = asus_helperd::Daemon::new(opts);
+    rig.daemon.startup();
+    assert!(rig.set_curve(Some("turbo"), Fan::Cpu, GOOD_CURVE).ok);
+    rig.set_mode("Turbo");
+    rig.clear();
+
+    rig.ticks(1);
+    assert_eq!(rig.short_writes(), curve_writes(1, GOOD_CURVE));
+    rig.clear();
+    rig.ticks(3);
+    assert!(rig.writes().is_empty(), "{:?}", rig.short_writes());
+
+    // A thermal policy write from outside schedules it as well.
+    // With no delay the recheck runs in the same tick, right after the
+    // curves were put back.
+    rig.machine.fs().write(PROFILE, "performance").unwrap();
+    rig.ticks(1);
+    let mut twice = curve_writes(1, GOOD_CURVE);
+    twice.extend(curve_writes(1, GOOD_CURVE));
+    assert_eq!(rig.short_writes(), twice);
+}
